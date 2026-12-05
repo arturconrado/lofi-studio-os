@@ -11,6 +11,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
@@ -46,6 +48,17 @@ async def lifespan(app):
 
 app = FastAPI(title='Lo-Fi Studio local', lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1', 'testserver'])
+
+
+@app.exception_handler(RequestValidationError)
+async def human_validation_error(request, exc):
+    fields = {'title': 'nome da produção', 'seconds': 'duração', 'short_seconds': 'duração do short',
+              'short_start': 'início do short', 'audio_mode': 'origem da música',
+              'audio_id': 'arquivo de áudio', 'visual_id': 'imagem ou vídeo',
+              'outputs': 'tipo de produção', 'quality': 'qualidade'}
+    error = exc.errors()[0]
+    field = next((fields[item] for item in reversed(error.get('loc', ())) if item in fields), 'dados da produção')
+    return JSONResponse({'detail': f'Revise {field}. Confira os campos e tente novamente.'}, status_code=422)
 
 
 @app.middleware('http')
@@ -242,6 +255,24 @@ def job_log(job_id: uuid.UUID):
     if not path.is_file():
         raise HTTPException(404, 'O log ainda não foi criado.')
     return FileResponse(path, media_type='text/plain')
+
+
+@app.post('/api/local/jobs/{job_id}/open-folder')
+def open_folder(job_id: uuid.UUID):
+    try:
+        job = jobs.get(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Produção não encontrada.') from exc
+    folder = ROOT / 'outputs' / job['folder']
+    if not folder.is_dir():
+        raise HTTPException(404, 'Pasta da produção não encontrada. Confira local-data/outputs.')
+    if not shutil.which('open'):
+        raise HTTPException(503, 'Abra a pasta local-data/outputs no gerenciador de arquivos deste computador.')
+    try:
+        subprocess.run(['open', str(folder)], check=True, capture_output=True, timeout=10)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise HTTPException(503, 'Não consegui abrir o Finder. Abra a pasta ' + str(folder)) from exc
+    return {'detail': 'Pasta aberta no Finder.'}
 
 
 DIST = BASE / 'web' / 'app'
