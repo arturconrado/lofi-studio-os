@@ -8,6 +8,11 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
 fi
 
 if ! docker info >/dev/null 2>&1; then
+  docker_error="$(docker info 2>&1 || true)"
+  if [[ "$docker_error" == *'permission denied'* ]]; then
+    printf 'Este processo não tem permissão para usar o Docker Desktop. Abra um Terminal normal do Mac e execute este mesmo script.\n' >&2
+    exit 1
+  fi
   if command -v open >/dev/null 2>&1; then
     if ! open -a Docker >/dev/null 2>&1; then
       printf 'Não consegui abrir o Docker Desktop automaticamente. Abra o aplicativo manualmente e execute este comando novamente.\n' >&2
