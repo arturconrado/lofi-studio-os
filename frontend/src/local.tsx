@@ -7,9 +7,9 @@ type Input = { id: string; name: string; kind: string; duration: number | null }
 type Output = { kind: string; filename: string; source: string; bytes: number };
 type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number };
 type Spec = { title: string; outputs: string[]; audio_mode: string; audio_id: string | null; visual_id: string | null; seconds: number; short_start: number; short_seconds: number; loop_visual: boolean; theme: string; music_brief: string; quality: string };
-type Quote = { tracks: number; estimated_usd: number; model: string; spec_sha256: string };
+type Quote = { tracks: number; images: number; estimated_usd: number; model: string; spec_sha256: string };
 
-const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'upload', audio_id: null, visual_id: null,
+const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'generate', audio_id: null, visual_id: null,
   seconds: 60, short_start: 0, short_seconds: 30, loop_visual: false, theme: '', music_brief: '', quality: 'standard' };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -100,7 +100,7 @@ function App() {
   const needsVisual = selected !== 'music';
   return <div class="local-shell">
     <header class="local-header"><div><span class="eyebrow">LO-FI VIBE CODING · ESTÚDIO LOCAL</span>
-      <h1>Da ideia ao arquivo final.</h1><p>Escolha o formato, envie seus arquivos e acompanhe a criação em um só lugar.</p></div>
+      <h1>Da ideia ao arquivo final.</h1><p>Escolha o formato, descreva sua ideia e acompanhe a criação. Enviar arquivos é opcional.</p></div>
       <div class="status">{health?.ffmpeg && health?.ffprobe ? <span class="status-ok">● Pronto neste Mac</span>
         : <span class="status-error">● Instale o FFmpeg com brew install ffmpeg</span>}<small>Arquivos em {health?.data_dir || 'local-data'}</small></div>
     </header>
@@ -117,7 +117,7 @@ function App() {
               <strong>{title}</strong><small>{caption}</small></button>)}
         </div>
       </section>
-      <section class="pane"><div class="section-label">02 · PREPARE OS ARQUIVOS</div>
+      <section class="pane"><div class="section-label">02 · CONTE SUA IDEIA OU ENVIE ARQUIVOS</div>
         <div class="fields">
           <label class="field full">Nome da produção<input value={spec.title} maxLength={100} placeholder="Ex. Noite de Natal no estúdio"
             onInput={e => change('title', e.currentTarget.value)} /></label>
@@ -132,14 +132,14 @@ function App() {
             <small>Se o vídeo enviado já tiver áudio, você também pode usá-lo como trilha.</small></label>
           : <div class="field full"><label>Clima e tema<input value={spec.theme} placeholder="Ex. Natal acolhedor, neve na janela"
             onInput={e => change('theme',e.currentTarget.value)} /></label>
-            <label>Instrumentos e direção<input value={spec.music_brief} placeholder="Ex. Lo-fi 68 BPM, piano suave, baixo quente e sinos discretos"
+            <label>Instrumentos e direção (opcional; o harness sugere se vazio)<input value={spec.music_brief} placeholder="Ex. Lo-fi 68 BPM, piano suave, baixo quente e sinos discretos"
               onInput={e => change('music_brief',e.currentTarget.value)} /></label>
             <div class="key-row"><input type="password" value={key} autoComplete="off" placeholder={health?.key_configured ? 'Chave configurada · informe apenas para trocar' : 'Cole sua chave OpenRouter'}
               onInput={e => setKey(e.currentTarget.value)} />
               <select value={model} onChange={e => setModel(e.currentTarget.value)}>{health?.models.map(m => <option value={m.id}>{m.name}</option>)}</select>
               <button type="button" class="secondary" disabled={busy} onClick={saveKey}>Salvar chave</button></div>
           </div>}
-          {needsVisual && <label class="field full">Imagem ou vídeo de fundo<input type="file" accept="image/*,video/*"
+          {needsVisual && <label class="field full">Imagem ou vídeo de fundo (opcional: sem arquivo, harness + RAG criam uma cena pelo OpenRouter)<input type="file" accept="image/*,video/*"
             onChange={e => { const f = e.currentTarget.files?.[0]; if(f) upload(f.type.startsWith('image/') ? 'image' : 'video',f); }}/>
             <select value={spec.visual_id || ''} onChange={e => change('visual_id',e.currentTarget.value || null)}>
               <option value="">Selecione uma imagem ou um vídeo enviado</option>{inputs.filter(i => i.kind !== 'audio').map(i =>
@@ -160,10 +160,11 @@ function App() {
         <p>A prévia verifica arquivos, duração, espaço no disco e mostra o custo antes de chamar o OpenRouter.</p></div>
         <button type="button" class="secondary" disabled={busy || !spec.title.trim()} onClick={estimate}>Verificar produção</button>
         {quote && <div class="quote"><span>{quote.tracks ? quote.tracks + ' composição(ões) estimadas · ' : 'Arquivos locais · '}
-          {quote.tracks ? 'até US$ ' + quote.estimated_usd.toFixed(2) + ' estimados' : 'sem chamada paga'}</span>
-          {quote.tracks > 0 && <label class="check"><input type="checkbox" checked={confirmed}
+          {quote.images ? quote.images + ' imagem estimada · ' : ''}
+          {quote.estimated_usd ? 'até US$ ' + quote.estimated_usd.toFixed(2) + ' estimados' : 'sem chamada paga'}</span>
+          {quote.estimated_usd > 0 && <label class="check"><input type="checkbox" checked={confirmed}
             onChange={e => setConfirmed(e.currentTarget.checked)}/> Confirmo o custo máximo mostrado</label>}
-          <button type="button" disabled={busy || (quote.tracks > 0 && !confirmed)} onClick={create}>Iniciar produção →</button></div>}
+          <button type="button" disabled={busy || (quote.estimated_usd > 0 && !confirmed)} onClick={create}>Iniciar produção →</button></div>}
       </section>
       <section class="pane"><div class="section-label">SUAS PRODUÇÕES</div>
         {!jobs.length && <p>As produções aparecem aqui com os arquivos para ouvir e baixar.</p>}

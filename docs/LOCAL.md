@@ -1,6 +1,6 @@
 # Produção local no Mac
 
-O estúdio usa a interface Preact e a API FastAPI existentes. A entrada local gera arquivos em `local-data/`, dentro deste repositório. Os motores de mixagem e direção musical do projeto são reaproveitados. A página local aceita imagem ou vídeo enviado por você como visual e arquivo próprio ou Lyria via OpenRouter como trilha.
+O estúdio usa a interface Preact e a API FastAPI existentes. A entrada local gera arquivos em `local-data/`, dentro deste repositório. Os motores de mixagem, o harness e a direção musical do projeto são reaproveitados. A imagem ou vídeo enviado é opcional: o OpenRouter pode criar a cena e a música a partir da sua ideia.
 
 ## Instalar e abrir
 
@@ -13,11 +13,13 @@ O primeiro início instala Python 3.12 e as dependências do `requirements.txt`,
 
 ## Criar arquivos
 
-Selecione **Música**, **Short**, **Vídeo longo** ou **Combinado** na primeira seção. Dê um nome, envie o arquivo de áudio ou escolha gerar com OpenRouter. Para vídeo, envie uma imagem ou um vídeo. Escolha a duração em segundos. O short pode começar em um ponto da produção e pode durar de 2 a 180 segundos. Uma imagem permanece durante todo o vídeo. Se usar um vídeo de fundo curto, marque **Repetir vídeo de fundo**.
+Selecione **Música**, **Short**, **Vídeo longo** ou **Combinado** na primeira seção. Dê um nome e escolha gerar com OpenRouter (padrão) ou envie seu áudio. Uma imagem ou vídeo de fundo é opcional: sem arquivo, o harness planeja uma cena e o modelo visual do OpenRouter gera uma imagem original, que o FFmpeg transforma em vídeo localmente. Informe o tema para orientar a cena; para Natal, a direção musical automática inclui sinos suaves, celesta e harmonias festivas. Escolha a duração em segundos. O short pode começar em um ponto da produção e pode durar de 2 a 180 segundos. Uma imagem permanece durante todo o vídeo. Se usar um vídeo de fundo curto, marque **Repetir vídeo de fundo**.
+
+Quando não há mídia, a direção consulta o harness e a memória RAG real do canal. Para recuperar observações existentes, defina `DATABASE_URL` e `LOFI_CHANNEL_ID` no terminal antes de iniciar. Sem esses dados, o harness usa seu tema e registra `sem_dados_do_canal` no manifesto, sem inventar referências. Uma configuração RAG incorreta é apontada antes de enviar geração paga. A cena gerada neste fluxo é uma imagem estática; não há animação de personagens.
 
 Clique em **Verificar produção**. Quando usar geração por OpenRouter, confira a estimativa e marque a confirmação de custo antes de clicar em **Iniciar produção**. Para configurar a chave, selecione **Gerar música com OpenRouter**, cole a chave e clique em **Salvar chave**. A chave é salva apenas em `local-data/settings.json`, com permissão de leitura restrita ao usuário, ou pode ser passada com a variável `OPENROUTER_API_KEY`. O modelo padrão é `google/lyria-3-pro-preview`; os modelos são os mesmos da allowlist já existente. Uma geração musical pode ter custo. O estúdio faz uma tentativa por composição e preserva arquivos recebidos quando uma chamada interrompe.
 
-O progresso, as falhas, os links para baixar e o log de cada produção aparecem na página. Arquivos de entrada ficam em `local-data/inputs/`. Entregas ficam em `local-data/outputs/AAAA-MM-DD_nome_identificador/`, com `musica_*.mp3`, `short_*.mp4`, `video-longo_*.mp4` e `producao.json`. Logs ficam em `local-data/logs/`. Produções interrompidas por um fechamento do programa são identificadas na próxima abertura. Originais recebidos permanecem disponíveis.
+O progresso, as falhas, os links para baixar e o log de cada produção aparecem na página. Arquivos de entrada ficam em `local-data/inputs/`. Entregas ficam em `local-data/outputs/AAAA-MM-DD_nome_identificador/`, com `musica_*.mp3`, `short_*.mp4`, `video-longo_*.mp4` e `producao.json`. Ao gerar sem mídia, a pasta inclui `cena-original.png`, os pedidos enviados e `direcao-*-harness-rag.json`. Logs ficam em `local-data/logs/`. Produções interrompidas por um fechamento do programa são identificadas na próxima abertura. Originais recebidos permanecem disponíveis.
 
 Uma música enviada precisa cobrir toda a duração escolhida. A geração pelo modelo depende de conexão à internet, chave com crédito disponível e aprovação da estimativa. A duração das faixas geradas pode variar e, se a soma for insuficiente, os originais são preservados e a produção recebe um erro claro. Um vídeo longo com música enviada pode ter até oito horas. Os arquivos entregues precisam de sua revisão visual e auditiva antes de publicar.
 

@@ -20,6 +20,26 @@ VIDEO_MODEL = 'google/veo-3.1-lite'
 BASE = 'https://openrouter.ai/api/v1'
 
 
+def generate_local_image(prompt, token):
+    """The workshop's text-to-image request, without its cloud task/storage dependencies."""
+    body = {'model': IMAGE_MODEL, 'prompt': prompt, 'resolution': '2K',
+            'aspect_ratio': '16:9', 'n': 1,
+            'provider': {'only': ['seed'], 'allow_fallbacks': False}}
+    try:
+        with httpx.Client(timeout=180, follow_redirects=False) as client:
+            response = client.post(BASE + '/images', headers={
+                'Authorization': 'Bearer ' + token, 'X-Title': 'Lo-Fi visual workshop'}, json=body)
+            response.raise_for_status()
+        result = response.json()
+        encoded = result['data'][0]['b64_json']
+        if len(encoded) > 28 * 1024**2:
+            raise ValueError('Imagem entregue pelo provedor é grande demais.')
+        return image_bytes(base64.b64decode(encoded, validate=True)), provider_usage_cost(result.get('usage'))
+    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+        raise ValueError('A imagem não foi entregue pelo OpenRouter. Confira a chave, os créditos '
+                         'e a conexão. Consulte o painel do provedor antes de tentar de novo.') from exc
+
+
 def provider_usage_cost(usage):
     """Return only a finite, nonnegative provider-reported final charge."""
     from decimal import InvalidOperation
