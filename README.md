@@ -2,7 +2,7 @@
 
 ## Operar no próprio Mac
 
-Instale `uv`, `node` e `ffmpeg` com `brew install uv node ffmpeg`. Depois execute `./scripts/start-local.sh` e abra `http://127.0.0.1:8765/local/local.html`. As instruções para produzir música, shorts, vídeos longos e combinações estão em [docs/LOCAL.md](docs/LOCAL.md).
+No Mac, instale e abra o Docker Desktop. Execute `./scripts/start-docker-local.sh` na pasta do projeto: ele monta a imagem, inicia o estúdio, verifica a API e abre `http://127.0.0.1:8765/local/local.html`. As saídas ficam em `local-data/outputs/`. Instruções e testes dos quatro formatos estão em [docs/LOCAL.md](docs/LOCAL.md).
 
 MVP enxuto de catálogo e geração remota OpenRouter, usando **os serviços já contratados** na VPS SuperCorteLikes.
 

@@ -1,0 +1,31 @@
+name: lofi-studio-local
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lofi-studio-local:latest
+    command: [uvicorn, studio.local_api:app, --host, '0.0.0.0', --port, '8765', --workers, '1']
+    init: true
+    user: '${LOFI_LOCAL_UID:-501}:${LOFI_LOCAL_GID:-20}'
+    ports:
+      - '127.0.0.1:8765:8765'
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+      LOFI_LOCAL_DATA: /app/local-data
+      LOFI_HOST_OUTPUTS: '${LOFI_HOST_ROOT:-.}/local-data/outputs'
+      OPENROUTER_API_KEY: '${OPENROUTER_API_KEY:-}'
+      DATABASE_URL: '${LOFI_LOCAL_DATABASE_URL:-}'
+      LOFI_CHANNEL_ID: '${LOFI_CHANNEL_ID:-}'
+    volumes:
+      - ./local-data:/app/local-data
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/local/health',timeout=4)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options: {max-size: '10m', max-file: '3'}

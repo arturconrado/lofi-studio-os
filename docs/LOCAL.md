@@ -1,23 +1,24 @@
 # Produção local no Mac
 
-O estúdio usa a interface Preact e a API FastAPI existentes. A entrada local gera arquivos em `local-data/`, dentro deste repositório. Os motores de mixagem e direção musical do projeto são reaproveitados. A página local aceita imagem ou vídeo enviado por você como visual e arquivo próprio ou Lyria via OpenRouter como trilha.
+O estúdio usa a interface Preact e a API FastAPI existentes. A entrada local gera arquivos em `local-data/`, dentro deste repositório. Os motores de mixagem, o harness e a direção musical do projeto são reaproveitados. A imagem ou vídeo enviado é opcional: o OpenRouter pode criar a cena e a música a partir da sua ideia.
 
 ## Instalar e abrir
 
-1. Instale [Homebrew](https://brew.sh/) se ele ainda não estiver instalado.
-2. No Terminal, execute `brew install uv node ffmpeg`.
-3. Na pasta do projeto, execute `./scripts/start-local.sh`.
-4. Abra `http://127.0.0.1:8765/local/local.html` se o navegador não abrir sozinho.
+1. Instale o [Docker Desktop para Mac](https://www.docker.com/products/docker-desktop/) e abra o aplicativo.
+2. No Terminal, na pasta do projeto, execute `./scripts/start-docker-local.sh`.
+3. Aguarde a mensagem **Estúdio pronto**. O navegador abrirá `http://127.0.0.1:8765/local/local.html`.
 
-O primeiro início instala Python 3.12 e as dependências do `requirements.txt`, instala o frontend com `npm ci`, compila a interface e inicia o FastAPI. Mantenha o terminal aberto. Para encerrar, pressione Ctrl+C. Nas próximas vezes use o mesmo comando. `./scripts/start-local.sh --no-browser` inicia sem abrir o navegador. A instalação inicial precisa de conexão à internet.
+O primeiro início precisa de internet para baixar as imagens e instalar as dependências dentro do contêiner. O script usa a imagem Docker existente, compila a interface e usa apenas o serviço local; **não** inicia PostgreSQL, Redis, MinIO ou o Compose da VPS. As próximas execuções usam o mesmo comando. O estúdio permanece em segundo plano após fechar o Terminal. Para parar: `docker compose -f compose.local.yaml down`. Para acompanhar erros: `docker compose -f compose.local.yaml logs -f studio`. `./scripts/start-docker-local.sh --no-browser` evita a abertura automática. A opção nativa `./scripts/start-local.sh` continua disponível para quem prefere instalar Python, Node e FFmpeg no Mac.
 
 ## Criar arquivos
 
-Selecione **Música**, **Short**, **Vídeo longo** ou **Combinado** na primeira seção. Dê um nome, envie o arquivo de áudio ou escolha gerar com OpenRouter. Para vídeo, envie uma imagem ou um vídeo. Escolha a duração em segundos. O short pode começar em um ponto da produção e pode durar de 2 a 180 segundos. Uma imagem permanece durante todo o vídeo. Se usar um vídeo de fundo curto, marque **Repetir vídeo de fundo**.
+Selecione **Música**, **Short**, **Vídeo longo** ou **Combinado** na primeira seção. Dê um nome e escolha gerar com OpenRouter (padrão) ou envie seu áudio. Uma imagem ou vídeo de fundo é opcional: sem arquivo, o harness planeja uma cena e o modelo visual do OpenRouter gera uma imagem original, que o FFmpeg transforma em vídeo localmente. Informe o tema para orientar a cena; para Natal, a direção musical automática inclui sinos suaves, celesta e harmonias festivas. A duração sugere opções em segundos, minutos e horas, com ajuste livre se desejar. O short começa no início e dura 30 segundos por padrão; **Ajustar o trecho do short** permite mudar o início e a duração até 180 segundos. Uma imagem permanece durante todo o vídeo. Se usar um vídeo de fundo curto, marque **Repetir vídeo de fundo**.
 
-Clique em **Verificar produção**. Quando usar geração por OpenRouter, confira a estimativa e marque a confirmação de custo antes de clicar em **Iniciar produção**. Para configurar a chave, selecione **Gerar música com OpenRouter**, cole a chave e clique em **Salvar chave**. A chave é salva apenas em `local-data/settings.json`, com permissão de leitura restrita ao usuário, ou pode ser passada com a variável `OPENROUTER_API_KEY`. O modelo padrão é `google/lyria-3-pro-preview`; os modelos são os mesmos da allowlist já existente. Uma geração musical pode ter custo. O estúdio faz uma tentativa por composição e preserva arquivos recebidos quando uma chamada interrompe.
+Quando não há mídia, a direção consulta o harness e a memória RAG real do canal. Para recuperar observações existentes no Docker, defina `LOFI_LOCAL_DATABASE_URL` e `LOFI_CHANNEL_ID` no terminal antes de iniciar. Se o PostgreSQL estiver no Mac, use `host.docker.internal` no endereço do banco. Sem esses dados, o harness usa seu tema e registra `sem_dados_do_canal` no manifesto, sem inventar referências. Uma configuração RAG incorreta é apontada antes de enviar geração paga. A cena gerada neste fluxo é uma imagem estática; não há animação de personagens.
 
-O progresso, as falhas, os links para baixar e o log de cada produção aparecem na página. Arquivos de entrada ficam em `local-data/inputs/`. Entregas ficam em `local-data/outputs/AAAA-MM-DD_nome_identificador/`, com `musica_*.mp3`, `short_*.mp4`, `video-longo_*.mp4` e `producao.json`. Logs ficam em `local-data/logs/`. Produções interrompidas por um fechamento do programa são identificadas na próxima abertura. Originais recebidos permanecem disponíveis.
+Clique em **Conferir e continuar**. Quando usar geração por OpenRouter, confira a estimativa e marque a confirmação de custo antes de clicar em **Iniciar produção**. Para configurar a chave, selecione **Gerar música com OpenRouter**, cole a chave e clique em **Salvar chave**. A chave é salva apenas em `local-data/settings.json`, com permissão de leitura restrita ao usuário, ou pode ser passada com a variável `OPENROUTER_API_KEY`. O modelo padrão é `google/lyria-3-pro-preview`; os modelos são os mesmos da allowlist já existente. Uma geração musical pode ter custo. O estúdio faz uma tentativa por composição e preserva arquivos recebidos quando uma chamada interrompe.
+
+O progresso, as falhas, os links para baixar, **Copiar caminho da pasta** e o log de cada produção aparecem na página. Para abrir no Finder, use **Ir → Ir para a pasta** e cole o caminho copiado. Arquivos de entrada ficam em `local-data/inputs/`. Entregas ficam em `local-data/outputs/AAAA-MM-DD_nome_identificador/` no Mac, com `musica_*.mp3`, `short_*.mp4`, `video-longo_*.mp4` e `producao.json`. Ao gerar sem mídia, a pasta inclui `cena-original.png`, os pedidos enviados e `direcao-*-harness-rag.json`. Logs ficam em `local-data/logs/`, e logs do contêiner em `docker compose -f compose.local.yaml logs studio`. Produções interrompidas por um fechamento do programa são identificadas na próxima abertura. Originais recebidos permanecem disponíveis.
 
 Uma música enviada precisa cobrir toda a duração escolhida. A geração pelo modelo depende de conexão à internet, chave com crédito disponível e aprovação da estimativa. A duração das faixas geradas pode variar e, se a soma for insuficiente, os originais são preservados e a produção recebe um erro claro. Um vídeo longo com música enviada pode ter até oito horas. Os arquivos entregues precisam de sua revisão visual e auditiva antes de publicar.
 
@@ -30,6 +31,6 @@ Use uma imagem PNG/JPG e uma música MP3/WAV de pelo menos 60 segundos, ou um v�
 - **Vídeo longo isolado:** escolha Vídeo longo, envie imagem e áudio, duração 30 segundos. Baixe `video-longo_*.mp4` e confira imagem horizontal e som.
 - **Combinado:** escolha Combinado, envie imagem e áudio, duração 30 segundos, short com 15 segundos. Confira os três arquivos na mesma pasta.
 
-Para testar geração nova, selecione OpenRouter em Música, informe tema e direção musical, salve a chave, clique em Verificar produção, confirme a estimativa e inicie. Uma composição real precisa de conexão e pode ser cobrada.
+Para testar geração nova, selecione OpenRouter em Música, informe tema e direção musical, salve a chave, clique em Conferir e continuar, confirme a estimativa e inicie. Uma composição real precisa de conexão e pode ser cobrada.
 
 Se algo falhar, consulte a mensagem do trabalho e o link **Ver log**. O log do servidor fica em `local-data/logs/studio.log`. FFmpeg ausente, arquivo vazio, mídia ilegível, duração curta, falta de espaço e chave ausente são apontados na interface.

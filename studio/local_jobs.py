@@ -145,14 +145,15 @@ class LocalJobs:
             raise ValueError("Um short isolado pode ter até 180 segundos.")
         if any(kind in outputs for kind in ("short", "long")):
             if not visual:
-                raise ValueError("Envie uma imagem ou um vídeo para produzir o vídeo.")
+                if not self.settings()["key"]:
+                    raise ValueError("Envie uma imagem ou configure sua chave OpenRouter para criar a cena com o harness.")
+                if not (spec.get('theme') or spec['title']).strip():
+                    raise ValueError("Descreva o tema da cena para criar um visual original.")
             visual_required = (spec["short_start"] + spec["short_seconds"]
                                if outputs == ["short"] else seconds)
-            if visual["kind"] == "video" and visual["duration"] + .05 < visual_required and not spec["loop_visual"]:
+            if visual and visual["kind"] == "video" and visual["duration"] + .05 < visual_required and not spec["loop_visual"]:
                 raise ValueError("O vídeo é mais curto que a produção. Ative repetir visual ou reduza a duração.")
         if spec["audio_mode"] == "generate":
-            if len(spec["music_brief"].strip()) < 5:
-                raise ValueError("Descreva o estilo, os instrumentos e o clima da música.")
             if not self.settings()["key"]:
                 raise ValueError("Configure sua chave OpenRouter em Ajustes.")
         else:
@@ -168,11 +169,24 @@ class LocalJobs:
 
     def quote(self, spec):
         self.validate(spec)
+        if (spec['audio_mode'] == 'generate' or
+                (not spec.get('visual_id') and any(k in spec['outputs'] for k in ('short', 'long')))):
+            from .local_harness import direction
+            direction(spec)  # Check configured RAG before any paid request.
         config = self.settings()
+        image_usd = 0
+        if not spec.get('visual_id') and any(k in spec['outputs'] for k in ('short', 'long')):
+            from .workshop_provider import quote as visual_quote
+            from fastapi import HTTPException
+            try:
+                image_usd = visual_quote('image', 0)['usd']
+            except HTTPException as exc:
+                raise ValueError('Não consegui cotar a imagem no OpenRouter. Verifique a conexão e tente novamente; nenhuma geração foi enviada.') from exc
         typical = runtime.MODELS[config["model"]]["seconds"] or 120
         count = estimated_tracks(spec["seconds"], 1.5, typical) if spec["audio_mode"] == "generate" else 0
         price = float(runtime.MODELS[config["model"]]["price"])
-        return {"tracks": count, "estimated_usd": round(count * price, 4),
+        return {"tracks": count, "images": int(bool(image_usd)), "image_usd": image_usd,
+                "estimated_usd": round(count * price + image_usd, 4),
                 "model": config["model"], "spec_sha256": digest({'spec': spec, 'model': config["model"]}),
                 "price_note": "Estimativa do catálogo do projeto. O provedor pode variar a duração e o custo."}
 
@@ -186,7 +200,7 @@ class LocalJobs:
                     raise ValueError("Este pedido já foi usado para outra produção. Atualize a página.")
                 return job
             quote = self.quote(spec)
-            if quote["tracks"] and (not confirmed or quoted_sha != quote["spec_sha256"] or
+            if quote["estimated_usd"] and (not confirmed or quoted_sha != quote["spec_sha256"] or
                                    max_usd < quote["estimated_usd"]):
                 raise ValueError("Confira a estimativa e confirme o custo antes de gerar.")
             if any(j["status"] in ACTIVE for j in self.jobs()):
@@ -244,6 +258,25 @@ class LocalJobs:
             else:
                 source_id = spec.get("audio_id") or spec.get("visual_id")
                 audio, _ = self.input(source_id)
+            visual_path = None
+            if not spec.get('visual_id') and any(k in spec['outputs'] for k in ('short', 'long')):
+                stage('Consultando o harness e o RAG para planejar uma cena original.')
+                from .local_harness import direction, image_prompt
+                from .workshop_provider import generate_local_image, IMAGE_MODEL
+                plan = direction(spec)
+                save_json(folder / 'direcao-harness-rag.json', plan)
+                prompt = image_prompt(spec, plan)
+                (folder / 'pedido-visual.txt').write_text(prompt)
+                stage('Gerando a imagem da cena no OpenRouter.')
+                self.update(job, request_pending=True, current_generation={
+                    'model': IMAGE_MODEL, 'kind': 'image', 'prompt_sha256': digest(prompt)})
+                visual_bytes, image_cost = generate_local_image(prompt, self.settings()['key'])
+                visual_path = folder / 'cena-original.png'
+                visual_path.write_bytes(visual_bytes)
+                self.update(job, request_pending=False,
+                            reported_usd=job['reported_usd'] + float(image_cost or 0))
+                if cancelled():
+                    raise InterruptedError('Produção cancelada. A imagem recebida foi preservada.')
             name = slug(spec["title"])
             # An intermediate soundtrack also supplies all requested videos.
             music = folder / f"musica_{name}.mp3"
@@ -263,7 +296,8 @@ class LocalJobs:
             long_path = None
             if "long" in spec["outputs"]:
                 stage("Renderizando o vídeo longo.")
-                visual, meta = self.input(spec["visual_id"])
+                visual, meta = (self.input(spec["visual_id"]) if spec.get('visual_id') else
+                                (visual_path, {'kind': 'image'}))
                 long_path = folder / f"video-longo_{name}.mp4"
                 render_local(visual, music, long_path, spec["seconds"], False, 0,
                              meta["kind"] == "image", spec["loop_visual"], cancelled,
@@ -274,7 +308,8 @@ class LocalJobs:
                 if long_path:
                     visual, is_image, loop = long_path, False, False
                 else:
-                    visual, meta = self.input(spec["visual_id"])
+                    visual, meta = (self.input(spec["visual_id"]) if spec.get('visual_id') else
+                                    (visual_path, {'kind': 'image'}))
                     is_image, loop = meta["kind"] == "image", spec["loop_visual"]
                 short = folder / f"short_{name}.mp4"
                 render_local(visual, music, short, spec["short_seconds"], True,
@@ -311,7 +346,11 @@ class LocalJobs:
     def generate(self, job, folder, stage, cancelled):
         config = self.settings()
         spec = job["spec"]
-        plan = {"title": spec["title"], "theme": spec["theme"], "music_brief": spec["music_brief"],
+        from .local_harness import direction, music_brief
+        stage('Consultando o harness e o RAG para dirigir a música.')
+        creative = direction(spec)
+        save_json(folder / 'direcao-musical-harness-rag.json', creative)
+        plan = {"title": spec["title"], "theme": spec["theme"], "music_brief": music_brief(spec, creative),
                 "recipe": {"music": {"style_id": "custom"}}}
         files = []
         durations = []

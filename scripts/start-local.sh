@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mkdir -p local-data/logs
+# Keep uv's cache inside the project so restricted macOS shells can install here.
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$PWD/local-data/uv-cache}"
 
 missing=()
 for executable in uv npm ffmpeg ffprobe; do
@@ -34,13 +37,22 @@ if [[ ! -f web/app/local.html || frontend/package-lock.json -nt web/app/local.ht
   }
 fi
 
-mkdir -p local-data/logs
 printf 'Estúdio local: http://127.0.0.1:8765/local/local.html\n'
 printf 'Logs: local-data/logs/studio.log\n'
 if [[ "${1:-}" == "--no-browser" ]]; then
   :
 elif command -v open >/dev/null; then
-  (sleep 2; open http://127.0.0.1:8765/local/local.html) >/dev/null 2>&1 &
+  # Open only once the API is answering; slow Macs may need more than two seconds.
+  (for attempt in {1..60}; do
+     if curl --silent --fail --max-time 1 http://127.0.0.1:8765/api/local/health >/dev/null; then
+       open http://127.0.0.1:8765/local/local.html
+       exit 0
+     fi
+     sleep 1
+   done) >/dev/null 2>&1 &
 fi
-.venv/bin/python -m uvicorn studio.local_api:app --host 127.0.0.1 --port 8765 \
-  2>&1 | tee -a local-data/logs/studio.log
+if ! .venv/bin/python -m uvicorn studio.local_api:app --host 127.0.0.1 --port 8765 \
+  2>&1 | tee -a local-data/logs/studio.log; then
+  printf 'Não foi possível abrir a página. Confira a mensagem acima e libere a porta 8765, se estiver ocupada.\n' >&2
+  exit 1
+fi
