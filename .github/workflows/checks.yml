@@ -49,7 +49,7 @@ jobs:
           docker compose -f compose.local.yaml up --build -d
       - name: Verify API, browser page and assets
         run: |
-          curl --fail --silent --show-error --retry 60 --retry-connrefused --retry-delay 2 \
+          curl --fail --silent --show-error --retry 60 --retry-all-errors --retry-delay 2 --max-time 3 \
             http://127.0.0.1:8765/api/local/health > /tmp/lofi-local-health.json
           python3 - <<'PY'
           import json, urllib.request
