@@ -6,3 +6,7 @@ __pycache__
 *.pyc
 scripts
 frontend/node_modules
+/.venv
+/local-data
+/frontend/dist
+*.log

@@ -127,6 +127,8 @@ def health():
     return {'status': 'ok', 'ffmpeg': bool(shutil.which('ffmpeg')),
             'ffprobe': bool(shutil.which('ffprobe')),
             'key_configured': bool(settings()['key']), 'data_dir': str(ROOT),
+            'containerized': bool(os.getenv('LOFI_HOST_OUTPUTS')),
+            'host_outputs': os.getenv('LOFI_HOST_OUTPUTS', ''),
             'models': [{'id': key, 'name': value['name'], 'usd_per_track': value['price']}
                        for key, value in runtime.MODELS.items()]}
 

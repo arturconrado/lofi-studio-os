@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import './local.css';
 
-type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; models: { id: string; name: string; usd_per_track: string }[] };
+type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; containerized: boolean; host_outputs: string; models: { id: string; name: string; usd_per_track: string }[] };
 type Input = { id: string; name: string; kind: string; duration: number | null };
 type Output = { kind: string; filename: string; source: string; bytes: number };
 type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number };
@@ -15,7 +15,7 @@ const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'generate', 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try { response = await fetch(url, init); }
-  catch { throw new Error('Não consegui acessar o estúdio. Abra o Terminal, execute ./scripts/start-local.sh e mantenha a janela aberta.'); }
+  catch { throw new Error('Não consegui acessar o estúdio. Abra o Docker Desktop e execute ./scripts/start-docker-local.sh na pasta do projeto.'); }
   const data = await response.json().catch(() => ({ detail: 'O estúdio interrompeu a conexão. Confira o terminal.' }));
   if (!response.ok) {
     const detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data);
@@ -111,7 +111,7 @@ function App() {
     <header class="local-header"><div><span class="eyebrow">LO-FI VIBE CODING · ESTÚDIO LOCAL</span>
       <h1>Da ideia ao arquivo final.</h1><p>Escolha o formato, descreva sua ideia e acompanhe a criação. Enviar arquivos é opcional.</p></div>
       <div class="status">{health?.ffmpeg && health?.ffprobe ? <span class="status-ok">● Pronto neste Mac</span>
-        : <span class="status-error">● Instale o FFmpeg com brew install ffmpeg</span>}<small>Arquivos em {health?.data_dir || 'local-data'}</small></div>
+        : <span class="status-error">● FFmpeg ausente. Reinicie o estúdio pelo inicializador.</span>}<small>Arquivos em {health?.containerized ? health.host_outputs : health?.data_dir || 'local-data'}</small></div>
     </header>
     <main>
       {error && <div class="message error" role="alert">{error}</div>}
@@ -193,9 +193,15 @@ function App() {
               ↓ Baixar {file.kind === 'music' ? 'música' : file.kind === 'short' ? 'short' : 'vídeo longo'} <small>{file.filename}</small></a>)}
             <a href={`/api/local/jobs/${job.id}/log`}>Ver log</a>
             <button class="text-button" onClick={() => void submit(async () => {
-              const opened = await request<{detail:string}>(`/api/local/jobs/${job.id}/open-folder`, {method:'POST'});
-              setNotice(opened.detail);
-            })}>Mostrar no Finder</button>
+              if (health?.containerized) {
+                const folder = `${health.host_outputs}/${job.folder}`;
+                try { await navigator.clipboard.writeText(folder); setNotice('Caminho copiado. No Finder, use Ir → Ir para a pasta e cole o caminho.'); }
+                catch { setNotice(`No Finder, abra esta pasta: ${folder}`); }
+              } else {
+                const opened = await request<{detail:string}>(`/api/local/jobs/${job.id}/open-folder`, {method:'POST'});
+                setNotice(opened.detail);
+              }
+            })}>{health?.containerized ? 'Copiar caminho da pasta' : 'Mostrar no Finder'}</button>
             {['QUEUED','RUNNING'].includes(job.status) && <button class="text-button" onClick={() => void submit(async () => {
               await request(`/api/local/jobs/${job.id}/cancel`, {method:'POST'}); await refresh(); })}>Cancelar</button>}
           </div></article>)}</div>
