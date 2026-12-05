@@ -36,3 +36,36 @@ jobs:
           LOFI_TEST_DATABASE_URL: postgresql://postgres:disposable-test-password@postgres:5432/lofi_test
       - run: node test_login.cjs
       - run: for file in web/*.js; do node --check "$file"; done
+  docker-local-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the local Docker studio
+        run: |
+          export LOFI_LOCAL_UID="$(id -u)" LOFI_LOCAL_GID="$(id -g)" LOFI_HOST_ROOT="$PWD"
+          mkdir -p local-data
+          docker compose -f compose.local.yaml config --quiet
+          docker compose -f compose.local.yaml up --build -d
+      - name: Verify API, browser page and assets
+        run: |
+          curl --fail --silent --show-error --retry 60 --retry-connrefused --retry-delay 2 \
+            http://127.0.0.1:8765/api/local/health > /tmp/lofi-local-health.json
+          python3 - <<'PY'
+          import json, urllib.request
+          health=json.load(open('/tmp/lofi-local-health.json'))
+          assert health['status']=='ok' and health['ffmpeg'] and health['containerized']
+          root='http://127.0.0.1:8765'
+          page=urllib.request.urlopen(root+'/local/local.html').read().decode()
+          assert 'Lo-Fi Studio' in page
+          import re
+          for asset in re.findall(r'(?:src|href)="([^"]+)"',page):
+              assert urllib.request.urlopen(root+asset).status==200, asset
+          print('Docker: API, interface e assets respondendo na porta 8765')
+          PY
+      - name: Docker diagnostics on failure
+        if: failure()
+        run: docker compose -f compose.local.yaml logs --tail=100 studio
+      - name: Stop local studio
+        if: always()
+        run: docker compose -f compose.local.yaml down
