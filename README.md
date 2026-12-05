@@ -1,5 +1,9 @@
 # Lo-Fi Vibe Coding — Cloud Studio v1
 
+## Operar no próprio Mac
+
+Instale `uv`, `node` e `ffmpeg` com `brew install uv node ffmpeg`. Depois execute `./scripts/start-local.sh` e abra `http://127.0.0.1:8765/local/local.html`. As instruções para produzir música, shorts, vídeos longos e combinações estão em [docs/LOCAL.md](docs/LOCAL.md).
+
 MVP enxuto de catálogo e geração remota OpenRouter, usando **os serviços já contratados** na VPS SuperCorteLikes.
 
 - FastAPI + portal responsivo: dashboard, biblioteca de 10 prompts, fila de geração, player e aprovação de direitos.

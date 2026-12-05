@@ -58,3 +58,21 @@ def generate(prompt,model):
             headers={'Authorization':f'Bearer {token}','Content-Type':'application/json','X-Title':'Lo-Fi Vibe Coding Studio'},json=payload) as response:
             if response.status_code!=200:raise RuntimeError(f'OpenRouter HTTP {response.status_code}; sem nova tentativa automática')
             return collect_stream(response.iter_lines())
+
+
+def generate_with_key(prompt, model, token):
+    """Use the same validated Lyria request for a locally supplied key."""
+    if model not in runtime.MODELS:
+        raise RuntimeError('Modelo musical não autorizado')
+    if not token:
+        raise RuntimeError('Configure sua chave OpenRouter em Ajustes.')
+    payload = {'model': model, 'messages': [{'role': 'user', 'content': prompt}],
+               'modalities': ['text', 'audio'], 'audio': {'format': 'mp3'},
+               'stream': True, 'provider': {'allow_fallbacks': False}}
+    with httpx.Client(timeout=httpx.Timeout(180, connect=15)) as client:
+        with client.stream('POST', 'https://openrouter.ai/api/v1/chat/completions',
+                headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
+                         'X-Title': 'Lo-Fi Vibe Coding Studio'}, json=payload) as response:
+            if response.status_code != 200:
+                raise RuntimeError(f'OpenRouter HTTP {response.status_code}. Confira a chave, o saldo e a conexão.')
+            return collect_stream(response.iter_lines())

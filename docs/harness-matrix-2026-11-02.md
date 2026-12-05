@@ -1,5 +1,11 @@
 # Harness completo — matriz de cobertura e etapa 1 (2026-11-02)
 
+## Operação local (2026-12-05)
+
+- **Implementado e verificado com mídia local:** `scripts/start-local.sh` instala dependências no primeiro início e abre a interface Preact servida pelo FastAPI em loopback. `studio/local_api.py` recebe áudio e imagem/vídeo e informa os pré-requisitos. `studio/local_jobs.py` mantém uma fila persistente, saídas por produção e logs. `studio/video_export.py::render_local` verifica o MP4 completo. Quatro fluxos de produção foram exercitados com mídia de exemplo: música, short, vídeo longo e combinado.
+- **Composição OpenRouter:** reaproveita `studio/music_direction.py`, `studio/quality_gate.py` e `studio/audio_mix.py`. A composição foi testada com resposta local simulada baseada numa gravação original salva no projeto, incluindo cotação, confirmação de custo, masterização e entrega. A chamada real ao provedor depende de chave e rede no computador do usuário.
+- **Limite editorial:** os MP4 e os áudios gerados localmente ainda requerem revisão por uma pessoa antes de publicar. A operação local parte de uma imagem ou vídeo enviados pelo usuário e de uma trilha enviada ou gerada.
+
 Escopo: documento consolidado "Mandato para implementação" (10 áreas, 5 etapas).
 Estados: **Existente** (comportamento efetivo e testado), **Parcial** (existe, mas incompleto ou restrito a LoFi), **Ausente**.
 "Implementado" significa código nesta árvore. "Validado localmente" significa testes locais com PostgreSQL descartável. Nada aqui foi **implantado**.
