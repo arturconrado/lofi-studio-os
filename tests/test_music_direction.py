@@ -16,6 +16,22 @@ def test_local_christmas_brief_keeps_lofi_primary_and_nonchristmas_bytes_unchang
     assert 'no celesta, glockenspiel lead, orchestral arrangement' in christmas
 
 
+def test_local_music_brief_uses_reviewed_learning_below_the_lofi_identity():
+    from studio.local_harness import music_brief
+
+    result = music_brief(
+        {'title': 'Natal na janela', 'theme': '', 'music_brief': ''},
+        {'memory': {'items': [{
+            'kind': 'human_editorial_learning', 'principle': 'Christmas stays subtle',
+            'original_choice': 'Use distant bells over Rhodes',
+        }]}}
+    )
+
+    assert result.index('lo-fi sound clearly dominant') < result.index('Human-reviewed channel learning')
+    assert 'Christmas stays subtle → Use distant bells over Rhodes' in result
+    assert 'do not copy the old arrangement' in result
+
+
 def test_composition_request_binds_user_theme_recipe_and_music_brief():
     plan={
         'title':'Snowy Night Coding',
