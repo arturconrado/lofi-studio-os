@@ -1,6 +1,21 @@
 from studio.music_direction import composition_request
 
 
+def test_local_christmas_brief_keeps_lofi_primary_and_nonchristmas_bytes_unchanged():
+    from studio.local_harness import music_brief
+
+    rainy = music_brief({'title': 'Rainy window', 'theme': '', 'music_brief': ''}, {'memory': {'items': []}})
+    assert rainy == ('Original instrumental lo-fi for sustained listening, warm piano, mellow bass, '
+                     'gentle restrained drums, natural dynamics, no vocals, no static or crackling. '
+                     'Theme: Rainy window.')
+
+    christmas = music_brief({'title': 'Natal na janela', 'theme': '', 'music_brief': ''},
+                            {'memory': {'items': []}})
+    assert 'lo-fi sound clearly dominant' in christmas
+    assert 'occasional distant sleigh-bell accents' in christmas
+    assert 'no celesta, glockenspiel lead, orchestral arrangement' in christmas
+
+
 def test_composition_request_binds_user_theme_recipe_and_music_brief():
     plan={
         'title':'Snowy Night Coding',

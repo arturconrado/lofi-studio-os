@@ -30,8 +30,10 @@ def direction(spec):
 def music_brief(spec, plan):
     brief = spec.get('music_brief', '').strip()
     theme = (spec.get('theme') or spec['title']).strip()
-    festive = (' Gentle sleigh bells, celesta, warm piano and subtle festive harmonies; '
-               'clearly recognizable Christmas atmosphere without harsh jingle percussion.'
+    festive = (' Keep the established lo-fi sound clearly dominant: a slow swung beat, dusty Rhodes, '
+               'rounded bass and warm tape saturation. Christmas stays in the background with only '
+               'occasional distant sleigh-bell accents; no celesta, glockenspiel lead, orchestral '
+               'arrangement, quoted carol melody or bright jingle rhythm.'
                if any(word in theme.casefold() for word in ('natal', 'christmas', 'noël')) else '')
     base = brief or ('Original instrumental lo-fi for sustained listening, warm piano, mellow bass, '
                      'gentle restrained drums, natural dynamics, no vocals, no static or crackling. '
