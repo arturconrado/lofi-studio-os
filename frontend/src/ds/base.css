@@ -37,6 +37,12 @@ p { margin: 0; }
 
 /* Surfaces */
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r3); padding: var(--s4); box-shadow: var(--shadow); }
+.delivery-report { display: grid; gap: var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r2); }
+.delivery-report.approved { border-color: var(--ok); background: var(--ok-soft); }
+.delivery-report.rejected { border-color: var(--bad); background: var(--bad-soft); }
+.delivery-report.indeterminate { border-color: var(--warn); background: var(--warn-soft); }
+.delivery-issue { padding: var(--s3); border-left: 3px solid var(--warn); background: var(--bg-raised); overflow-wrap: anywhere; }
+.delivery-issue p { margin-top: var(--s2); }
 .card.flat { box-shadow: none; }
 .card-head { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); }
 .card-head .grow { flex: 1; min-width: 0; }

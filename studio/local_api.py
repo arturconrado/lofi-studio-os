@@ -1,5 +1,6 @@
 """Local browser entry point. No cloud database or containers required."""
 import json
+import hashlib
 import logging
 import os
 import shutil
@@ -90,7 +91,7 @@ class JobSpec(BaseModel):
     visual_id: uuid.UUID | None = None
     seconds: int = Field(ge=2, le=28800)
     short_start: int = Field(default=0, ge=0)
-    short_seconds: int = Field(default=30, ge=2, le=180)
+    short_seconds: int = Field(default=30, ge=2)
     loop_visual: bool = False
     theme: str = Field(default='', max_length=2000)
     music_brief: str = Field(default='', max_length=2000)
@@ -98,6 +99,8 @@ class JobSpec(BaseModel):
 
     @model_validator(mode='after')
     def valid_modes(self):
+        from .delivery_qc import rulepack
+        short_limit=next(rule['limit_s'] for rule in rulepack()['rules'] if rule['id']=='short.duration')
         if not self.outputs or len(set(self.outputs)) != len(self.outputs) or any(
                 output not in ('music', 'short', 'long') for output in self.outputs):
             raise ValueError('Selecione música, short ou vídeo longo.')
@@ -105,6 +108,8 @@ class JobSpec(BaseModel):
             raise ValueError('Escolha enviar um áudio ou gerar uma música.')
         if self.quality not in ('standard', 'high'):
             raise ValueError('Escolha a qualidade padrão ou alta.')
+        if self.short_seconds>short_limit:
+            raise ValueError(f'O Short pode ter até {short_limit} segundos.')
         if self.audio_mode == 'generate' and self.seconds < 10:
             raise ValueError('Música gerada precisa de pelo menos 10 segundos.')
         return self
@@ -117,6 +122,21 @@ class Create(JobSpec):
     max_usd: float = Field(default=0, ge=0, le=1000)
 
 
+class DeliveryCheck(BaseModel):
+    filename: str = Field(min_length=1, max_length=240)
+    kind: str
+    title: str = Field(default='', max_length=100)
+    description: str = Field(default='', max_length=5000)
+    tags: list[str] = Field(default_factory=list, max_length=100)
+    decisions: dict = Field(default_factory=dict)
+
+
+class DeliveryFix(BaseModel):
+    filename: str = Field(min_length=1, max_length=240)
+    rule_id: str
+    decisions: dict = Field(default_factory=dict)
+
+
 @app.get('/')
 def home():
     return RedirectResponse('/local/local.html')
@@ -124,11 +144,14 @@ def home():
 
 @app.get('/api/local/health')
 def health():
+    from .delivery_qc import rulepack
+    short_limit=next(rule['limit_s'] for rule in rulepack()['rules'] if rule['id']=='short.duration')
     return {'status': 'ok', 'ffmpeg': bool(shutil.which('ffmpeg')),
             'ffprobe': bool(shutil.which('ffprobe')),
             'key_configured': bool(settings()['key']), 'data_dir': str(ROOT),
             'containerized': bool(os.getenv('LOFI_HOST_OUTPUTS')),
             'host_outputs': os.getenv('LOFI_HOST_OUTPUTS', ''),
+            'short_limit_seconds':short_limit,
             'models': [{'id': key, 'name': value['name'], 'usd_per_track': value['price']}
                        for key, value in runtime.MODELS.items()]}
 
@@ -228,6 +251,99 @@ def get_job(job_id: uuid.UUID):
         return jobs.get(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'Produção não encontrada.') from exc
+
+
+@app.get('/api/local/delivery-rules')
+def delivery_rules():
+    from .delivery_qc import rulepack
+    return rulepack()
+
+
+def _delivery_file(job_id, filename):
+    try:
+        job = jobs.get(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Produção não encontrada.') from exc
+    item = next((entry for entry in job['outputs'] if entry['filename'] == filename and entry['kind'] in ('short','long')), None)
+    if not item:
+        raise HTTPException(404, 'Não encontrei este vídeo nas entregas da produção.')
+    path = (ROOT / 'outputs' / job['folder'] / filename).resolve()
+    if path.parent != (ROOT / 'outputs' / job['folder']).resolve() or not path.is_file():
+        raise HTTPException(404, 'O arquivo de vídeo não está mais disponível.')
+    return job, item, path
+
+
+@app.get('/api/local/jobs/{job_id}/delivery-check/{filename}')
+def saved_delivery_check(job_id: uuid.UUID, filename: str):
+    job, item, path = _delivery_file(job_id, filename)
+    report_path = path.parent / ('delivery-check-' + hashlib.sha256(filename.encode()).hexdigest()[:12] + '.json')
+    if not report_path.is_file():
+        raise HTTPException(404, 'Este vídeo ainda não foi verificado.')
+    report = read_json(report_path)
+    from .delivery_qc import invalidate_if_changed
+    return invalidate_if_changed(report, path)
+
+
+@app.post('/api/local/jobs/{job_id}/delivery-check')
+def run_delivery_check(job_id: uuid.UUID, body: DeliveryCheck):
+    job, item, path = _delivery_file(job_id, body.filename)
+    if body.kind != item['kind']:
+        raise HTTPException(422, 'O formato selecionado não corresponde ao arquivo produzido.')
+    try:
+        from .delivery_qc import check
+        report = check(path, body.kind, body.title or job['title'], body.description, body.tags, body.decisions)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(503 if isinstance(exc, RuntimeError) else 422, str(exc)) from None
+    report_path = path.parent / ('delivery-check-' + hashlib.sha256(body.filename.encode()).hexdigest()[:12] + '.json')
+    save_json(report_path, report)
+    return report | {'stale':False}
+
+
+@app.post('/api/local/jobs/{job_id}/delivery-fix')
+def fix_delivery(job_id: uuid.UUID, body: DeliveryFix):
+    job, item, source = _delivery_file(job_id, body.filename)
+    from .delivery_qc import check, rulepack
+    if body.rule_id not in ('audio.loudness','short.duration'):
+        raise HTTPException(422, 'Esta pendência exige edição manual; o arquivo original será preservado.')
+    pack=rulepack(); by_id={rule['id']:rule for rule in pack['rules']}
+    output=source.with_name('corrigido_'+source.name)
+    if output.exists():
+        output=source.with_name('corrigido_'+uuid.uuid4().hex[:8]+'_'+source.name)
+    partial=output.with_name(output.stem+'.partial'+output.suffix)
+    if body.rule_id=='audio.loudness':
+        args=['ffmpeg','-nostdin','-v','error','-y','-i',str(source),'-af',
+              f"loudnorm=I={by_id['audio.loudness']['target_lufs']}:TP={by_id['audio.true_peak']['target_dbtp']}",
+              '-c:v','copy','-c:a','aac','-b:a',str(by_id['audio.bitrate']['target_bps']),'-ar',
+              str(by_id['audio.sample_rate']['target_hz']),str(partial)]
+    else:
+        args=['ffmpeg','-nostdin','-v','error','-y','-i',str(source),'-t',
+              str(by_id['short.duration']['limit_s']),'-c','copy',str(partial)]
+    try:
+        proc=subprocess.run(args,capture_output=True,text=True,timeout=600)
+        if proc.returncode or not partial.is_file() or not partial.stat().st_size:
+            raise RuntimeError('A correção automática falhou; o original foi preservado. Confira o log e tente editar o arquivo manualmente.')
+        os.replace(partial,output)
+        try:
+            fixed=check(output,item['kind'],job['title'],decisions=body.decisions)
+        except (RuntimeError,ValueError) as exc:
+            output.unlink(missing_ok=True)
+            raise RuntimeError('A nova medição falhou; o arquivo original foi preservado. '+str(exc)) from None
+        jobs.add_output(job,output,item['kind'],body.filename)
+        report_path=output.parent/('delivery-check-'+hashlib.sha256(output.name.encode()).hexdigest()[:12]+'.json')
+        save_json(report_path,fixed)
+        with (ROOT/'logs'/(str(job_id)+'.log')).open('a') as log:
+            log.write(f"Correção {body.rule_id}; saída {output.name}; nova medição {fixed['verdict']}; SHA-256 {fixed['sha256']}\n")
+        return fixed | {'stale':False,'output_filename':output.name}
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(503,'A correção excedeu 10 minutos. O original foi preservado.') from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(503,'FFmpeg não está instalado. No Mac: brew install ffmpeg.') from exc
+    except RuntimeError as exc:
+        raise HTTPException(422,str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422,'O arquivo não pôde ser medido após a correção. O original foi preservado.') from exc
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 @app.post('/api/local/jobs/{job_id}/cancel')

@@ -141,8 +141,11 @@ class LocalJobs:
         outputs = spec["outputs"]
         if "short" in outputs and spec["short_start"] + spec["short_seconds"] > seconds + .01:
             raise ValueError("O início e a duração do short precisam caber na produção.")
-        if outputs == ["short"] and seconds > 180:
-            raise ValueError("Um short isolado pode ter até 180 segundos.")
+        if outputs == ["short"]:
+            from .delivery_qc import rulepack
+            limit=next(rule['limit_s'] for rule in rulepack()['rules'] if rule['id']=='short.duration')
+            if seconds > limit:
+                raise ValueError(f"Um short isolado pode ter até {limit} segundos.")
         if any(kind in outputs for kind in ("short", "long")):
             if not visual:
                 if not self.settings()["key"]:

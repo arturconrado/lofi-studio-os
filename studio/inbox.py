@@ -193,7 +193,11 @@ def publish_item(r,dup):
              'evidence':[{'name':'title','type':'text','label':'Título','min':1,'max':100},{'name':'description','type':'text','label':'Descrição','min':0,'max':5000},
                          {'name':'privacy','type':'choice','label':'Visibilidade','options':['private','unlisted','public']},
                          {'name':'made_for_kids','type':'choice','label':'Conteúdo para crianças?','options':[False,True]},
-                         {'name':'confirm_review','type':'bool','label':'Assisti ao vídeo exportado'},{'name':'confirm_rights','type':'bool','label':'Confirmo os direitos para publicar'}]+evidence_extra,
+                         {'name':'confirm_review','type':'bool','label':'Assisti ao vídeo exportado'},
+                         {'name':'confirm_rights','type':'bool','label':'Revisei os direitos de uso'},
+                         {'name':'rights_evidence','type':'text','label':'Origem dos direitos (mínimo 12 caracteres)','min':12,'max':2000},
+                         {'name':'confirm_content_id','type':'bool','label':'Conferi Content ID no YouTube Studio'},
+                         {'name':'content_id_evidence','type':'text','label':'Resultado de Content ID (mínimo 12 caracteres)','min':12,'max':2000}]+evidence_extra,
              'prefill':{'title':r['title'] or '','description':r['description'] or '','privacy':'unlisted','made_for_kids':False},
              'action':{'method':'POST','path':'/api/youtube/publications','body':{'request_id':str(uuid.uuid5(r['export_id'],'publish')),'channel_id':str(r['channel_id']),'export_id':str(r['export_id'])},'label':'Publicar no YouTube'}}
 
