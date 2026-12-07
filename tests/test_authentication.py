@@ -439,7 +439,8 @@ def test_publications_are_private_to_workspace_and_require_approval(client):
     youtube_publish.configured=lambda:True
     try:
         assert client.post('/api/youtube/publications',json=body,headers=headers).status_code==422
-        body.update(confirm_review=True,confirm_rights=True)
+        body.update(confirm_review=True,confirm_rights=True,rights_evidence='Direitos confirmados pelo proprietário.',
+                    confirm_content_id=True,content_id_evidence='Sem reivindicação após conferência no Studio.')
         assert client.post('/api/youtube/publications',json=body,headers=headers).status_code==404
     finally:youtube_publish.configured=original
     assert client.post('/api/youtube/publications/'+str(uuid.uuid4())+'/resume',headers=headers).status_code==409
@@ -467,7 +468,8 @@ def test_publication_creation_is_idempotent_and_scoped(client,monkeypatch):
     finally:WORKSPACE.reset(marker)
     monkeypatch.setattr(yp,'configured',lambda:True)
     monkeypatch.setattr(miniobs,'program_snapshot',lambda c,b:({},'reviewed'))
-    body={'request_id':str(uuid.uuid4()),'channel_id':cid,'export_id':str(eid),'title':'Lo-fi music for an original focus session','description':'Lo-fi music for an original focus session. Test only.','intent':'coding_focus','primary_phrase':'Lo-fi music','publication_metadata':{'native_growth':{'generated':True,'request_id':str(growth_id)}},'made_for_kids':False,'privacy':'public','confirm_review':True,'confirm_rights':True}
+    monkeypatch.setattr(yp,'probe_publication_media',lambda row:{'verdict':'APPROVED','sha256':'a'*64})
+    body={'request_id':str(uuid.uuid4()),'channel_id':cid,'export_id':str(eid),'title':'Lo-fi music for an original focus session','description':'Lo-fi music for an original focus session. Test only.','intent':'coding_focus','primary_phrase':'Lo-fi music','publication_metadata':{'native_growth':{'generated':True,'request_id':str(growth_id)}},'made_for_kids':False,'privacy':'public','confirm_review':True,'confirm_rights':True,'rights_evidence':'Direitos confirmados pelo proprietário.','confirm_content_id':True,'content_id_evidence':'Sem reivindicação após conferência no Studio.'}
     headers={'X-CSRF-Token':owner['csrf_token']}
     first=client.post('/api/youtube/publications',json=body,headers=headers)
     assert first.status_code==200,first.text

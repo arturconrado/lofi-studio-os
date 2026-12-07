@@ -35,6 +35,7 @@ type BriefSuggestion = { patch: ProposalPatch; reused: boolean; generation_start
 
 export function Produce() {
   const cid = channel.value?.id;
+  const uploadQuota = useResource<{remaining:number;daily_limit:number;used_in_studio:number;estimated:boolean;reset_timezone:string}>(cid ? '/api/youtube/publications/quota' : null, [], [cid]);
   const recipes = useResource<{ recipes: Recipe[] }>('/api/creator/recipes', [], []);
   const bound = useResource<{ recipes: { recipe_id: string; is_default: boolean }[] }>(cid ? `/api/creator/channels/${cid}/recipes` : null, [], [cid]);
   const catalog = useResource<{ scenes: any[] }>('/api/creator/catalog');
@@ -72,6 +73,7 @@ export function Produce() {
   useEffect(() => { if (settled && list.length && !list.some(r => r.id === recipeId)) setRecipeId(defaultId || list[0].id); }, [settled, list, defaultId]);
   const recipe = list.find(r => r.id === recipeId) || null;
   const scenes = (catalog.data?.scenes || []).filter(s => s.approved && (!recipe?.data.visual.allowed_scenarios.length || recipe.data.visual.allowed_scenarios.includes(s.id)));
+  const quotaBlocked = uploadQuota.loading || !!uploadQuota.error || uploadQuota.data?.remaining === 0;
   const applyProposalValues = (proposal: ProposalPatch) => {
     if (proposal.hours != null) setHours(proposal.hours);
     setScenario(proposal.scenario || scenario || recipe?.data.visual.default_scenario || null);
@@ -222,6 +224,12 @@ export function Produce() {
   return (
     <>
       <div class="page-head"><div class="grow"><h1>Produzir</h1><p class="muted">Uma confirmação autoriza o teto. Cada hora vira um bloco de ~30 faixas originais; a revisão chega na Caixa de Revisão.</p></div></div>
+      {uploadQuota.loading && <div class="notice">Consultando a estimativa de uploads restantes hoje…</div>}
+      {uploadQuota.error && <div class="notice bad">Não foi possível consultar a estimativa de uploads. A produção paga fica bloqueada até a checagem voltar.</div>}
+      {uploadQuota.data && <div class={`notice ${uploadQuota.data.remaining===0?'bad':''}`}>
+        <b>Restam {uploadQuota.data.remaining} uploads hoje — estimativa deste estúdio.</b>
+        <p>Limite padrão: {uploadQuota.data.daily_limit}/dia · usados aqui: {uploadQuota.data.used_in_studio} · reinicia em {uploadQuota.data.reset_timezone}. Consumo feito fora deste estúdio não aparece nesta conta; confira o Google Cloud Console.</p>
+      </div>}
 
       <section class="stack">
         <div class="row"><h3 style={{ flex: 1 }}>1. Receita</h3><a class="btn ghost sm" href={href('/receitas')}>Gerenciar receitas</a></div>
@@ -246,7 +254,7 @@ export function Produce() {
             <textarea class="textarea" maxLength={800} placeholder="ex.: uma madrugada de Halloween, chuva na janela e luzes quentes de uma cidade distante" value={assistantBrief} onInput={e => { setAssistantBrief((e.target as HTMLTextAreaElement).value); setSceneProposal(null); setSceneProposalApplied(false); }} />
             <div class="row wrap" style={{ marginTop: '8px' }}>
               <Check checked={assistantCostConfirmed} onChange={setAssistantCostConfirmed}>Autorizo até US$0,10 para criar esta proposta.</Check>
-              <button class="btn secondary" disabled={!assistantCostConfirmed || assistantBusy || !quote || assistantBrief.trim().length < 3} onClick={suggestScene}>{assistantBusy ? 'Preparando…' : 'Pedir proposta'}</button>
+              <button class="btn secondary" disabled={quotaBlocked || !assistantCostConfirmed || assistantBusy || !quote || assistantBrief.trim().length < 3} onClick={suggestScene}>{assistantBusy ? 'Preparando…' : 'Pedir proposta'}</button>
             </div>
             {assistantNote && <p class="faint" role="status">{assistantNote}</p>}
             {sceneProposal && <div class="stack" style={{ marginTop: '8px' }}>
@@ -284,7 +292,7 @@ export function Produce() {
             <option value="coding_focus">Coding e foco</option><option value="study_focus">Estudo</option><option value="reading_focus">Leitura</option><option value="sleep_relaxation">Relaxamento</option>
           </select></Field>
           <Check checked={growthCostConfirmed} onChange={setGrowthCostConfirmed}>Autorizo até US$0,10 para gerar o pacote de título e descrição.</Check>
-          <button class="btn secondary" disabled={!growthCostConfirmed || growthBusy || !quote} onClick={generateGrowthPackage}>{growthBusy ? 'Gerando…' : 'Gerar pelo motor Growth'}</button>
+          <button class="btn secondary" disabled={quotaBlocked || !growthCostConfirmed || growthBusy || !quote} onClick={generateGrowthPackage}>{growthBusy ? 'Gerando…' : 'Gerar pelo motor Growth'}</button>
         </div>
         {growthNote && <p class="faint" role="status">{growthNote}</p>}
         {growthPackage && <div class="stack">
@@ -332,7 +340,7 @@ export function Produce() {
           {quote.visual.renderer_ready && quote.whole_episode_export_available && <Check checked={confirmed} onChange={setConfirmed}>Autorizo até {usd(ceiling)} para {hours}h de música original com a receita “{quote.recipe.name}”. Sem novas tentativas pagas automáticas.</Check>}
           {!quote.visual.renderer_ready && <div class="notice warn">A geração paga está bloqueada até a montagem audiovisual desta jornada estar conectada. Preparar o roteiro acima não reserva custo.</div>}
           <div class="row">
-            <button class="btn primary lg" disabled={!growthPackage || !confirmed || !quote.whole_episode_export_available || !quote.visual.renderer_ready || !quote.visual.applied || busy || !quote.paid_enabled || overBudget || underEstimate || !settings.value || sceneProposalApplied} onClick={submit}><IconSpark /> {busy ? 'Autorizando…' : 'Produzir'}</button>
+            <button class="btn primary lg" disabled={quotaBlocked || !growthPackage || !confirmed || !quote.whole_episode_export_available || !quote.visual.renderer_ready || !quote.visual.applied || busy || !quote.paid_enabled || overBudget || underEstimate || !settings.value || sceneProposalApplied} onClick={submit}><IconSpark /> {busy ? 'Autorizando…' : 'Produzir'}</button>
             <span class="faint" style={{ fontSize: '13px' }}>A revisão só será liberada depois de o MP4 completo ficar pronto.</span>
           </div>
         </>}

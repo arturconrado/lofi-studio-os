@@ -13,6 +13,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10002 --create-home studio
 COPY studio ./studio
+COPY rules ./rules
 COPY web ./web
 COPY --from=ui /ui ./web/app
 USER 10002

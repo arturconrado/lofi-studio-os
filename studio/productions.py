@@ -336,6 +336,10 @@ def create(body:CreateRequest,request:Request):
         prior=c.execute('SELECT * FROM productions WHERE request_id=%s',(body.request_id,)).fetchone()
         if prior:return view(c,prior)|{'reused':True}
         c.execute('SELECT pg_advisory_xact_lock(192837467)')
+        from .youtube_publish import quota_state
+        quota=quota_state(c)
+        if quota['remaining']<=0:
+            raise HTTPException(409,'A estimativa deste estúdio chegou a zero uploads restantes hoje. A produção paga foi bloqueada; confira também a cota no Google Cloud Console.')
         if not runtime.settings(c)['enabled']:raise HTTPException(409,'Geração paga desativada. Ative em Ajustes antes de produzir.')
         out,row,data,spec,reference=plan_quote(c,body)
         blockers=generation_blockers(out)
