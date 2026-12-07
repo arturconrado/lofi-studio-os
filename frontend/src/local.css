@@ -62,6 +62,10 @@ button:disabled {opacity:.48;cursor:not-allowed}
 .badge.completed {color:#b7e9cf;background:#294539}
 .badge.failed,.badge.interrupted {color:#ffc0c4;background:#593239}
 .job p {margin:12px 0}
+.learning-feedback {display:grid;gap:10px;margin-top:14px;padding:14px;border:1px solid #51463e;border-radius:12px;background:#1d1d24}
+.learning-feedback summary {cursor:pointer;color:#f0d2aa;font-weight:700}
+.learning-feedback p,.learning-feedback small {margin:0;color:#aaa8b3;font-size:13px;line-height:1.5}
+.learning-feedback textarea {width:100%;resize:vertical;background:#12141b;color:#f4f2f2;border:1px solid #424550;border-radius:9px;padding:12px;font:inherit}
 .preview-list {display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}
 .preview-list audio {max-width:100%}
 .preview-list video {width:min(260px,100%);max-height:180px;border-radius:8px;background:#101116}

@@ -137,6 +137,10 @@ class DeliveryFix(BaseModel):
     decisions: dict = Field(default_factory=dict)
 
 
+class EditorialFeedback(BaseModel):
+    feedback: str = Field(min_length=8, max_length=1000)
+
+
 @app.get('/')
 def home():
     return RedirectResponse('/local/local.html')
@@ -251,6 +255,26 @@ def get_job(job_id: uuid.UUID):
         return jobs.get(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'Produção não encontrada.') from exc
+
+
+@app.post('/api/local/jobs/{job_id}/feedback')
+def save_editorial_feedback(job_id: uuid.UUID, body: EditorialFeedback):
+    try:
+        job = jobs.get(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Produção não encontrada.') from exc
+    if job['status'] != 'COMPLETED' or not any(output.get('kind') == 'music' for output in job['outputs']):
+        raise HTTPException(409, 'O feedback de estilo fica disponível após uma produção com música terminar.')
+    feedback = body.feedback.strip()
+    if len(feedback) < 8:
+        raise HTTPException(422, 'Descreva o ajuste musical em pelo menos 8 caracteres.')
+    from .local_harness import save_local_learning
+    try:
+        item = save_local_learning(ROOT, job, feedback)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    jobs.update(job, editorial_feedback=item['feedback'])
+    return {'saved': True, 'detail': 'Aprendizado salvo neste Mac e usado em futuras produções de tema relacionado.'}
 
 
 @app.get('/api/local/delivery-rules')

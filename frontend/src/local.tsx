@@ -5,7 +5,7 @@ import './local.css';
 type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; containerized: boolean; host_outputs: string; short_limit_seconds:number; models: { id: string; name: string; usd_per_track: string }[] };
 type Input = { id: string; name: string; kind: string; duration: number | null };
 type Output = { kind: string; filename: string; source: string; bytes: number };
-type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number };
+type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number; spec: Spec; editorial_feedback?: string };
 type Spec = { title: string; outputs: string[]; audio_mode: string; audio_id: string | null; visual_id: string | null; seconds: number; short_start: number; short_seconds: number; loop_visual: boolean; theme: string; music_brief: string; quality: string };
 type Quote = { tracks: number; images: number; estimated_usd: number; model: string; spec_sha256: string };
 type DeliveryReport = { sha256: string; verdict: 'APPROVED'|'REJECTED'|'INDETERMINATE'; stale?: boolean; message?: string; measurements?: {audio?:{integrated_lufs:number|null;lra_lu:number|null;true_peak_dbtp:number|null}}; rules: {id:string;measured:unknown;target:unknown;tolerance:unknown;distance:number|null;status:string;why:string;fix:string;command:string;measurement_command:string}[] };
@@ -95,6 +95,7 @@ function App() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [page, setPage] = useState<'today'|'channel'|'growth'|'workshop'>('today');
+  const [feedback, setFeedback] = useState<Record<string,string>>({});
 
   const refresh = async () => {
     try {
@@ -159,6 +160,11 @@ function App() {
       body: JSON.stringify({ key, model }) });
     setKey(''); setQuote(null); await refresh();
     setNotice('Configuração salva neste Mac.');
+  });
+  const saveFeedback = (job: Job) => void submit(async () => {
+    await request(`/api/local/jobs/${job.id}/feedback`, {method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({feedback:feedback[job.id] ?? job.editorial_feedback ?? ''})});
+    await refresh(); setNotice('Aprendizado salvo neste Mac para produções de tema relacionado.');
   });
 
   const needsVisual = selected !== 'music';
@@ -292,6 +298,16 @@ function App() {
             {['QUEUED','RUNNING'].includes(job.status) && <button class="text-button" onClick={() => void submit(async () => {
               await request(`/api/local/jobs/${job.id}/cancel`, {method:'POST'}); await refresh(); })}>Cancelar</button>}
           </div>
+          {job.status==='COMPLETED'&&job.outputs.some(file=>file.kind==='music')&&<details class="learning-feedback">
+            <summary>{job.editorial_feedback?'Ajustar aprendizado salvo':'Ensinar o estilo desta música'}</summary>
+            <p>Registre o que manter ou evitar. Este feedback fica neste Mac e orienta futuras músicas com tema parecido.</p>
+            <textarea rows={3} maxLength={1000} value={feedback[job.id] ?? job.editorial_feedback ?? ''}
+              placeholder="Ex. O Natal deve ficar sutil; mantenha o ritmo e a textura lo-fi como centro."
+              onInput={e=>setFeedback({...feedback,[job.id]:e.currentTarget.value})}/>
+            <button type="button" disabled={busy||((feedback[job.id] ?? job.editorial_feedback ?? '').trim().length<8)}
+              onClick={()=>saveFeedback(job)}>Salvar aprendizado</button>
+            <small>Esse registro não é uma métrica de audiência nem muda o perfil do canal.</small>
+          </details>}
           {job.outputs.filter(file=>file.kind==='short'||file.kind==='long').map(file=><div class="delivery-checks" key={file.filename}>
             <div><b>{file.kind==='short'?'Pronto para conferir seu Short':'Pronto para conferir seu vídeo longo'}</b><small>{file.filename}</small></div>
             <DeliveryCheck job={job} file={file}/>

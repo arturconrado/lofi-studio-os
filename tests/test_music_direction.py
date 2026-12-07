@@ -32,6 +32,23 @@ def test_local_music_brief_uses_reviewed_learning_below_the_lofi_identity():
     assert 'do not copy the old arrangement' in result
 
 
+def test_local_feedback_is_saved_and_retrieved_only_for_a_related_theme(tmp_path):
+    from studio.local_harness import local_learnings, music_brief, save_local_learning
+
+    job = {'id': 'job-1', 'title': 'Natal na janela',
+           'spec': {'theme': 'Natal na janela'}}
+    save_local_learning(tmp_path, job,
+                        'Manter o lo-fi como base; sinos de Natal discretos, sem virar jingle.')
+
+    learned = local_learnings(tmp_path, 'Natal tranquilo')
+    assert len(learned) == 1 and learned[0]['source_ids'] == ['job-1']
+    assert local_learnings(tmp_path, 'Chuva para estudar') == []
+    result = music_brief({'title': 'Natal acolhedor', 'theme': '', 'music_brief': ''},
+                         {'memory': {'items': learned}})
+    assert 'Previous human feedback on related music' in result
+    assert 'sinos de Natal discretos' in result
+
+
 def test_composition_request_binds_user_theme_recipe_and_music_brief():
     plan={
         'title':'Snowy Night Coding',

@@ -1,7 +1,49 @@
 """Use the existing production harness and channel memory for local original scenes."""
+import json
 import os
+from datetime import datetime
+from pathlib import Path
 
 from .production_harness import ProductionSpec, content_context
+
+
+def local_learnings(root, query, limit=3):
+    path = Path(root) / 'editorial-learnings.json'
+    if not path.is_file():
+        return []
+    from .channel_memory import _tokens
+    terms = _tokens(query)
+    try:
+        rows = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    matches = []
+    for row in rows:
+        overlap = terms & _tokens(' '.join((row.get('theme', ''), row.get('feedback', ''))))
+        if not overlap:
+            continue
+        matches.append({'kind': 'local_user_feedback', 'relevance': round(len(overlap) / max(1, len(terms)), 3),
+                        'feedback': row['feedback'], 'theme': row.get('theme', ''),
+                        'observed_at': row.get('created_at', ''), 'source_ids': [row['job_id']],
+                        'retrieval_reason': 'brief_match'})
+    matches.sort(key=lambda item: item['observed_at'], reverse=True)
+    matches.sort(key=lambda item: -item['relevance'])
+    return matches[:max(0, limit)]
+
+
+def save_local_learning(root, job, feedback):
+    from .local_jobs import read_json, save_json
+    path = Path(root) / 'editorial-learnings.json'
+    try:
+        rows = read_json(path) if path.is_file() else []
+    except (OSError, ValueError) as exc:
+        raise ValueError('A memória editorial local está ilegível. Preserve o arquivo e corrija local-data/editorial-learnings.json.') from exc
+    item = {'job_id': job['id'], 'theme': ' '.join((job['spec'].get('theme') or job['title']).split())[:300],
+            'feedback': ' '.join(feedback.split()), 'created_at': datetime.now().astimezone().isoformat()}
+    rows = [row for row in rows if row.get('job_id') != job['id']]
+    rows.append(item)
+    save_json(path, rows[-500:])
+    return item
 
 
 def direction(spec):
@@ -24,6 +66,11 @@ def direction(spec):
         except Exception as exc:
             raise ValueError('Não consegui consultar o RAG do canal. Confira DATABASE_URL, '
                              'LOFI_CHANNEL_ID e as tabelas do estúdio.') from exc
+    local_items = local_learnings(os.getenv('LOFI_LOCAL_DATA', Path(__file__).resolve().parent.parent / 'local-data'),
+                                  ' '.join((theme, spec.get('music_brief') or '')))
+    memory['items'] = [*local_items, *memory['items']][:8]
+    if local_items:
+        memory['local_learning_count'] = len(local_items)
     return {'harness': content_context(harness), 'memory': memory}
 
 
@@ -45,6 +92,10 @@ def music_brief(spec, plan):
     if learnings:
         base += (' Human-reviewed channel learning, subordinate to the established lo-fi identity and '
                  'current brief; adapt the principle, do not copy the old arrangement: ' + '; '.join(learnings))
+    feedback = [item['feedback'] for item in items if item.get('kind') == 'local_user_feedback' and item.get('feedback')][:3]
+    if feedback:
+        base += (' Previous human feedback on related music; apply when relevant, preserving the established '
+                 'lo-fi identity and this brief: ' + '; '.join(feedback))
     titles = [str(item.get('title') or item.get('reference_name') or '')[:80]
               for item in items[:3] if item.get('kind') != 'human_editorial_learning']
     if titles:
