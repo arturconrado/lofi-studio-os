@@ -47,6 +47,7 @@ class Lock:
 
 def test_completed_resumable_session_is_checked_without_new_upload(monkeypatch):
     monkeypatch.setattr(yp,'validate_publication_editorial',lambda row:None)
+    monkeypatch.setattr(yp,'probe_publication_media',lambda row:{'verdict':'APPROVED','sha256':'a'*64})
     import os
     from cryptography.fernet import Fernet
     monkeypatch.setenv('STUDIO_MASTER_KEY',Fernet.generate_key().decode())

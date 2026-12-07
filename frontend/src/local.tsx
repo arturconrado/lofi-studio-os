@@ -2,12 +2,13 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import './local.css';
 
-type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; models: { id: string; name: string; usd_per_track: string }[] };
+type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; short_limit_seconds:number; models: { id: string; name: string; usd_per_track: string }[] };
 type Input = { id: string; name: string; kind: string; duration: number | null };
 type Output = { kind: string; filename: string; source: string; bytes: number };
 type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number };
 type Spec = { title: string; outputs: string[]; audio_mode: string; audio_id: string | null; visual_id: string | null; seconds: number; short_start: number; short_seconds: number; loop_visual: boolean; theme: string; music_brief: string; quality: string };
 type Quote = { tracks: number; estimated_usd: number; model: string; spec_sha256: string };
+type DeliveryReport = { sha256: string; verdict: 'APPROVED'|'REJECTED'|'INDETERMINATE'; stale?: boolean; message?: string; measurements?: {audio?:{integrated_lufs:number|null;lra_lu:number|null;true_peak_dbtp:number|null}}; rules: {id:string;measured:unknown;target:unknown;tolerance:unknown;distance:number|null;status:string;why:string;fix:string;command:string;measurement_command:string}[] };
 
 const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'upload', audio_id: null, visual_id: null,
   seconds: 60, short_start: 0, short_seconds: 30, loop_visual: false, theme: '', music_brief: '', quality: 'standard' };
@@ -20,6 +21,62 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(detail);
   }
   return data as T;
+}
+
+const ruleTitle: Record<string,string> = {
+  'short.duration':'Duração de Short','short.aspect':'Formato do vídeo','video.container':'Arquivo MP4',
+  'video.codec':'Compressão do vídeo','audio.codec':'Compressão do áudio','audio.sample_rate':'Frequência do áudio',
+  'audio.channels':'Canais de áudio','audio.bitrate':'Qualidade do áudio','video.bitrate_1080_sdr':'Qualidade do vídeo',
+  'audio.loudness':'Volume percebido','audio.true_peak':'Pico do áudio','video.black_frames':'Quadros pretos',
+  'audio.silence':'Trechos silenciosos','av.drift':'Sincronia do som e imagem','video.decode':'Leitura completa do vídeo',
+  'metadata.title':'Título','metadata.description':'Descrição','metadata.tags':'Tags','rights.human':'Direitos de uso',
+  'content_id.human':'Content ID','editorial.human':'Revisão editorial',
+  'thumbnail.size':'Tamanho da miniatura','thumbnail.project_size':'Tamanho recomendado da miniatura',
+  'thumbnail.width':'Largura da miniatura','thumbnail.aspect':'Formato da miniatura',
+};
+
+function DeliveryCheck({job, file}: {job:Job; file:Output}) {
+  const [report,setReport]=useState<DeliveryReport|null>(null), [busy,setBusy]=useState(false), [fixNote,setFixNote]=useState('');
+  const [notes,setNotes]=useState<Record<string,string>>({}), [decisions,setDecisions]=useState<Record<string,boolean>>({});
+  const url=`/api/local/jobs/${job.id}/delivery-check/${encodeURIComponent(file.filename)}`;
+  useEffect(()=>{void request<DeliveryReport>(url).then(setReport).catch(()=>setReport(null));},[url]);
+  const run=async()=>{
+    setBusy(true);
+    try {
+      const human:Record<string,unknown>={};
+      for(const id of ['rights.human','content_id.human','editorial.human']) if(decisions[id]) human[id]={decision:'approved',evidence:notes[id]||''};
+      setReport(await request<DeliveryReport>(`/api/local/jobs/${job.id}/delivery-check`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:file.filename,kind:file.kind,title:job.title,decisions:human})}));
+    } catch(e) { setReport({sha256:'',verdict:'INDETERMINATE',rules:[],message:(e as Error).message}); }
+    finally {setBusy(false);}
+  };
+  const copy=async(text:string)=>{try{await navigator.clipboard.writeText(text);}catch{}};
+  const fix=async(rule_id:string)=>{
+    setBusy(true);setFixNote('');
+    try { const human:Record<string,unknown>={};for(const id of ['rights.human','content_id.human','editorial.human'])if(decisions[id])human[id]={decision:'approved',evidence:notes[id]||''};const result=await request<DeliveryReport&{output_filename:string}>(`/api/local/jobs/${job.id}/delivery-fix`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filename:file.filename,rule_id,decisions:human})});setReport(result);setFixNote(`Novo arquivo medido: ${result.output_filename}. O original continua disponível.`); }
+    catch(e){setFixNote((e as Error).message);}
+    finally{setBusy(false);}
+  };
+  return <div class="delivery-check">
+    <button class="secondary" type="button" disabled={busy} onClick={run}>{busy?'Verificando arquivo…':report?'Verificar novamente':'Verificar entrega'}</button>
+    {report && <div class="delivery-report">
+      <div class={'delivery-verdict '+(report.stale?'indeterminate':report.verdict.toLowerCase())}>{report.stale?'INDETERMINADO':report.verdict==='APPROVED'?'APROVADO':report.verdict==='REJECTED'?'REPROVADO':'INDETERMINADO'}</div>
+      {fixNote && <p class="delivery-fix-note" role="status">{fixNote}</p>}
+      <p>{report.message || (report.stale?'O arquivo mudou depois da medição. Verifique novamente.':`Medição vinculada ao SHA-256 ${report.sha256.slice(0,16)}…`)}</p>
+      {report.measurements?.audio && <p>Áudio: {report.measurements.audio.integrated_lufs ?? 'sem medida'} LUFS · LRA {report.measurements.audio.lra_lu ?? 'sem medida'} LU · pico {report.measurements.audio.true_peak_dbtp ?? 'sem medida'} dBTP</p>}
+      <div class="delivery-rules">{report.rules.map(rule=><article class={'delivery-rule '+rule.status.toLowerCase()}>
+        <strong>{ruleTitle[rule.id]||rule.id} · {rule.status==='APPROVED'?'APROVADO':rule.status==='REJECTED'?'REPROVADO':'INDETERMINADO'}</strong>
+        <span>Medido: {typeof rule.measured==='object'?JSON.stringify(rule.measured):String(rule.measured)} · Alvo: {String(rule.target)} · tolerância: {String(rule.tolerance)}</span>
+        {rule.why && <span>{rule.why}</span>}{rule.status!=='APPROVED'&&<><span>Como medir: {rule.measurement_command}</span><button class="text-button" type="button" onClick={()=>void copy(rule.measurement_command)}>Copiar comando de medição</button><span>Como corrigir: {rule.fix}</span><code>{rule.command}</code>
+          {(rule.id==='audio.loudness'||rule.id==='short.duration')&&rule.status==='REJECTED'&&<button type="button" disabled={busy} onClick={()=>fix(rule.id)}>{rule.id==='audio.loudness'?'Corrigir volume e medir novamente':`Cortar até ${rule.target}s e medir novamente`}</button>}
+          <button class="text-button" type="button" onClick={()=>void copy(rule.command)}>Copiar comando de correção</button></>}
+      </article>)}</div>
+      {report.rules.some(r=>r.status==='INDETERMINATE') && <div class="delivery-human"><b>Registre as revisões humanas deste arquivo</b>
+        {(['rights.human','content_id.human','editorial.human'] as const).map(id=><label><span><input type="checkbox" checked={!!decisions[id]} onChange={e=>setDecisions({...decisions,[id]:e.currentTarget.checked})}/> {ruleTitle[id]} revisado</span>
+          <input value={notes[id]||''} placeholder="O que foi verificado? (mínimo 12 caracteres)" onInput={e=>setNotes({...notes,[id]:e.currentTarget.value})}/></label>)}
+        <button type="button" disabled={busy} onClick={run}>Registrar e medir novamente</button>
+      </div>}
+    </div>}
+  </div>;
 }
 
 function App() {
@@ -152,7 +209,7 @@ function App() {
             onChange={e => change('loop_visual',e.currentTarget.checked)}/> Repetir vídeo de fundo se ele for menor que a duração</label>}
           {spec.outputs.includes('short') && <><label class="field">Short começa aos (segundos)
             <input type="number" min="0" value={spec.short_start} onInput={e => change('short_start',Number(e.currentTarget.value))}/></label>
-            <label class="field">Duração do short (segundos)<input type="number" min="2" max="180" value={spec.short_seconds}
+            <label class="field">Duração do short (segundos)<input type="number" min="2" max={health?.short_limit_seconds} value={spec.short_seconds}
               onInput={e => change('short_seconds',Number(e.currentTarget.value))}/></label></>}
         </div>
       </section>
@@ -178,7 +235,12 @@ function App() {
             <a href={`/api/local/jobs/${job.id}/log`}>Ver log</a>
             {['QUEUED','RUNNING'].includes(job.status) && <button class="text-button" onClick={() => void submit(async () => {
               await request(`/api/local/jobs/${job.id}/cancel`, {method:'POST'}); await refresh(); })}>Cancelar</button>}
-          </div></article>)}</div>
+          </div>
+          {job.outputs.filter(file=>file.kind==='short'||file.kind==='long').map(file=><div class="delivery-checks" key={file.filename}>
+            <div><b>{file.kind==='short'?'Pronto para conferir seu Short':'Pronto para conferir seu vídeo longo'}</b><small>{file.filename}</small></div>
+            <DeliveryCheck job={job} file={file}/>
+          </div>)}
+        </article>)}</div>
       </section>
     </main><footer>Lo-Fi Vibe Coding · Produção local</footer>
   </div>;

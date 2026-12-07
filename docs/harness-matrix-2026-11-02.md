@@ -166,3 +166,18 @@ Limites declarados: o áudio gerado pelo Veo pode conter música ou fala apesar 
 - `ops/auto-deploy.sh` reaproveita backup, ativação, saúde e rollback para imagem previamente construída. Valida label/requirements; o caminho incremental segue bloqueando mudanças de dependência. Chave restrita e políticas de aprovação preservadas.
 - Validado: testes de gates e workflow em `tests/test_workshop_deploy.py`, actionlint, shellcheck e suíte do PR.
 - Implantado: aguarda a execução protegida; evidências e resultado no PR/Notion. Nenhuma geração paga é parte desta entrega.
+
+## Harness de QC e publicação — PR em andamento
+
+| Área | Estado | Evidência |
+|---|---|---|
+| Rule pack do YouTube | **Implementado** | `rules/youtube-2026.1.json` mantém alvos, tolerâncias, camada, fontes, comandos, correções e teto de uploads. As decisões de Short e miniatura são lidas do pack. |
+| Probe local no arquivo | **Implementado** | `studio/delivery_qc.py`: FFprobe, EBU R128, blackdetect, silencedetect, diferença A/V, decodificação completa, SHA-256 e miniatura. Resultado bruto + regras é salvo junto à saída local; troca de bytes invalida a medição. |
+| UI local e correções | **Implementado** | `frontend/src/local.tsx`: veredito, medidas, alvos, pendências, comandos copiáveis e revisão humana. Loudnorm e corte de Short produzem arquivo novo e remede; o original fica preservado. |
+| Gate no envio ao YouTube | **Implementado** | `studio/youtube_publish.py`: fluxo de exportação mede antes de enfileirar; piloto exige checagem atual aprovada, metadados com hash e recibos humanos. `run_one` mede de novo antes do upload. A miniatura de piloto aprovada também é medida. |
+| Cota antes da produção | **Implementado como estimativa local** | `GET /api/youtube/publications/quota` usa o pack atual e tentativas deste estúdio. `studio/productions.py` bloqueia início pago quando a estimativa chega a zero; não contabiliza consumo fora deste workspace. |
+| Interface e documentação | **Implementado** | `docs/LOCAL.md` documenta instalação, uso, estados e limites. `Dockerfile` copia o rule pack para runtime. |
+| Content ID / direitos | **Decisão humana obrigatória** | Evidência textual e confirmação são registradas antes do gate. A API do YouTube não oferece ao harness uma leitura automática de reivindicações Content ID antes do envio. |
+| Correção automática de silêncio, perfil, bitrate e enquadramento | **Não incluída** | Remover silêncios ou alterar imagem/codec exige decisão editorial; o comando de medição/correção é exibido. O fluxo de exportação antigo não tem editor de mídia interativo. |
+
+Validação local: `python -m pytest -q tests test_qc.py` com PostgreSQL temporário (454 aprovados); `npx tsc --noEmit`, Vitest (51 aprovados) e build Vite. FFmpeg real aprovou mídia conforme, reprovou volume fora do alvo e Short de 190 s, e aprovou a mídia após correção de loudness. Testado também relatório desatualizado após troca de bytes e falha legível quando FFmpeg está ausente. Implantado: não. Nenhum upload ou chamada paga foi feito. Quota no Google Cloud e resultado real de Content ID continuam dependentes de verificação externa pelo proprietário.
