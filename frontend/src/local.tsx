@@ -252,6 +252,7 @@ function App() {
               onInput={e => change('theme',e.currentTarget.value)} /></label>
               <label>Como deve soar? (opcional)<input value={spec.music_brief} placeholder="Ex. Piano suave e sinos discretos"
                 onInput={e => change('music_brief',e.currentTarget.value)} /></label>
+              <small>Escreva do seu jeito. O harness traduz o pedido para direção musical em inglês e preserva os detalhes citados.</small>
               <small>{health?.key_configured ? 'Geração online configurada.' : 'Para gerar música ou imagem, salve sua chave OpenRouter.'}</small>
             </div> : null}
             {needsVisual && <label class="field full">Imagem ou vídeo de fundo (opcional)<input type="file" accept="image/*,video/*"

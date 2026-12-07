@@ -6,6 +6,15 @@ from pathlib import Path
 
 from .production_harness import ProductionSpec, content_context
 
+MUSIC_DIRECTION_SKILL = (
+    'Music-direction skill: interpret the creator’s brief in its original language and translate it into a concise, '
+    'idiomatic English music-production direction before composing. Preserve every explicit musical choice: genre, '
+    'tempo, key, rhythm, instruments, harmony, bass, mood, texture, vocals and exclusions. Do not add conflicting '
+    'styles or instruments. Keep the recipe niche as the stable identity and use theme only as a restrained variation. '
+    'The selected production duration below is authoritative; never change it to a duration mentioned in the brief. '
+    'No vocals unless the recipe explicitly allows them. Render the music directly; do not return an explanation.'
+)
+
 
 def local_learnings(root, query, limit=3):
     path = Path(root) / 'editorial-learnings.json'
@@ -44,6 +53,20 @@ def save_local_learning(root, job, feedback):
     rows.append(item)
     save_json(path, rows[-500:])
     return item
+
+
+def theme_musical_cue(theme):
+    lowered = theme.casefold()
+    if any(term in lowered for term in ('ano novo', 'réveillon', 'reveillon', "new year's", 'new year')):
+        return (' Theme translation: express New Year as a reflective passage into quiet hope, using a gentle harmonic '
+                'lift or warm resolution and only a restrained celebratory shimmer. Do not assume Christmas, add '
+                'fireworks or crowd effects, or override explicit musical choices.')
+    if any(term in lowered for term in ('carnaval', 'carnival')):
+        return (' Theme translation: infer the cultural setting of Carnival from the brief. When Brazilian Carnival is '
+                'implied, suggest warm communal motion through restrained syncopation and light pandeiro- or '
+                'tamborim-inspired accents beneath the established beat. Avoid a loud parade or genre change, and do '
+                'not override explicit musical choices.')
+    return ''
 
 
 def direction(spec):
@@ -85,6 +108,12 @@ def music_brief(spec, plan):
     base = brief or ('Original instrumental lo-fi for sustained listening, warm piano, mellow bass, '
                      'gentle restrained drums, natural dynamics, no vocals, no static or crackling. '
                      'Theme: ' + theme + '.' + festive)
+    if brief:
+        base = (MUSIC_DIRECTION_SKILL + f' Selected production duration: {int(spec.get("seconds") or 120)} seconds. '
+                'Creator’s original brief (preserve its intent and named details): ' + brief +
+                (festive or '') + theme_musical_cue(theme))
+    elif theme_musical_cue(theme):
+        base += theme_musical_cue(theme)
     items = plan['memory']['items']
     learnings = [f"{item['principle']} → {item['original_choice']}"
                  for item in items if item.get('kind') == 'human_editorial_learning'

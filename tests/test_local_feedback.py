@@ -4,7 +4,7 @@ import pytest
 from fastapi import HTTPException
 
 from studio import local_api
-from studio.local_harness import local_learnings
+from studio.local_harness import local_learnings, music_brief
 
 
 class Jobs:
@@ -74,3 +74,33 @@ def test_environment_key_is_not_copied_to_local_settings_file(tmp_path, monkeypa
     assert result['key_configured'] is True
     assert local_api.settings()['key'] == 'environment-only-secret'
     assert 'environment-only-secret' not in path.read_text()
+
+
+def test_local_music_direction_skill_keeps_user_choices_and_selected_duration():
+    from studio.music_direction import composition_request
+
+    spec = {'title': 'Dusty Rhodes', 'theme': 'Late-night lo-fi', 'seconds': 30,
+            'music_brief': 'A 30-second lo-fi hip hop instrumental: dusty vinyl drums at 85 BPM, '
+                           'a warm Rhodes chord loop in D minor, and a mellow bassline. No vocals.'}
+    plan = {'memory': {'items': []}}
+    brief = music_brief(spec, plan)
+    prompt = composition_request({'title': spec['title'], 'theme': spec['theme'],
+                                  'seconds': spec['seconds'], 'music_brief': brief}, 1)['prompt']
+
+    assert 'translate it into a concise, idiomatic English music-production direction' in prompt
+    assert '85 BPM' in prompt
+    assert 'Rhodes chord loop in D minor' in prompt
+    assert 'mellow bassline' in prompt and 'No vocals.' in prompt
+    assert 'Complete around 30 seconds' in prompt
+
+
+@pytest.mark.parametrize(('theme', 'expected'), [
+    ('Lo-fi de Ano Novo', 'reflective passage into quiet hope'),
+    ('Lo-fi para o Carnaval', 'pandeiro- or tamborim-inspired accents'),
+])
+def test_music_direction_skill_translates_themes_into_restrained_musical_cues(theme, expected):
+    brief = music_brief({'title': 'Faixa nova', 'theme': theme, 'seconds': 120, 'music_brief': ''},
+                        {'memory': {'items': []}})
+
+    assert expected in brief
+    assert 'override explicit musical choices' in brief.casefold()

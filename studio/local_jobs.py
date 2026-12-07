@@ -353,7 +353,8 @@ class LocalJobs:
         stage('Consultando o harness e o RAG para dirigir a música.')
         creative = direction(spec)
         save_json(folder / 'direcao-musical-harness-rag.json', creative)
-        plan = {"title": spec["title"], "theme": spec["theme"], "music_brief": music_brief(spec, creative),
+        plan = {"title": spec["title"], "theme": spec["theme"], "seconds": spec["seconds"],
+                "music_brief": music_brief(spec, creative),
                 "recipe": {"music": {"style_id": "custom"}}}
         files = []
         durations = []
