@@ -150,9 +150,10 @@ def home():
 def health():
     from .delivery_qc import rulepack
     short_limit=next(rule['limit_s'] for rule in rulepack()['rules'] if rule['id']=='short.duration')
+    config=settings()
     return {'status': 'ok', 'ffmpeg': bool(shutil.which('ffmpeg')),
             'ffprobe': bool(shutil.which('ffprobe')),
-            'key_configured': bool(settings()['key']), 'data_dir': str(ROOT),
+            'key_configured': bool(config['key']), 'model': config['model'], 'data_dir': str(ROOT),
             'containerized': bool(os.getenv('LOFI_HOST_OUTPUTS')),
             'host_outputs': os.getenv('LOFI_HOST_OUTPUTS', ''),
             'short_limit_seconds':short_limit,
@@ -162,10 +163,10 @@ def health():
 
 @app.post('/api/local/settings')
 def update_settings(config: Config):
-    current = settings()
-    key = config.key.strip() or current['key']
+    stored = read_json(SETTINGS_FILE) if SETTINGS_FILE.is_file() else {}
+    key = config.key.strip() or stored.get('key', '')
     save_json(SETTINGS_FILE, {'key': key, 'model': config.model})
-    return {'key_configured': bool(key), 'model': config.model}
+    return {'key_configured': bool(key or os.getenv('OPENROUTER_API_KEY', '')), 'model': config.model}
 
 
 @app.post('/api/local/upload')

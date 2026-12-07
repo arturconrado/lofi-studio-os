@@ -2,7 +2,7 @@ import { render } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import './local.css';
 
-type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data_dir: string; containerized: boolean; host_outputs: string; short_limit_seconds:number; models: { id: string; name: string; usd_per_track: string }[] };
+type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; model: string; data_dir: string; containerized: boolean; host_outputs: string; short_limit_seconds:number; models: { id: string; name: string; usd_per_track: string }[] };
 type Input = { id: string; name: string; kind: string; duration: number | null };
 type Output = { kind: string; filename: string; source: string; bytes: number };
 type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number; spec: Spec; editorial_feedback?: string };
@@ -94,7 +94,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  const [page, setPage] = useState<'today'|'channel'|'growth'|'workshop'>('today');
+  const [page, setPage] = useState<'today'|'channel'|'growth'|'workshop'|'settings'>('today');
   const [feedback, setFeedback] = useState<Record<string,string>>({});
 
   const refresh = async () => {
@@ -112,6 +112,7 @@ function App() {
     const timer = window.setInterval(() => void refresh(), 2500);
     return () => window.clearInterval(timer);
   }, []);
+  useEffect(() => { if (health?.model) setModel(health.model); }, [health?.model]);
   const change = <K extends keyof Spec>(field: K, value: Spec[K]) => {
     setSpec(previous => ({ ...previous, [field]: value }));
     setQuote(null); setConfirmed(false); setError('');
@@ -183,10 +184,26 @@ function App() {
       {error && <div class="message error" role="alert">{error}</div>}
       {notice && <div class="message" role="status">{notice}</div>}
       <nav class="local-nav" aria-label="Navegação principal">
-        {([['today','Hoje'],['channel','Canal'],['growth','Crescer'],['workshop','Oficina']] as const).map(([id,label]) =>
+        {([['today','Hoje'],['channel','Canal'],['growth','Crescer'],['workshop','Oficina'],['settings','Configurações']] as const).map(([id,label]) =>
           <button type="button" class={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined}
             onClick={() => setPage(id)}>{label}</button>)}
       </nav>
+      {page === 'settings' && <section class="pane local-settings">
+        <span class="eyebrow">ESTE MAC</span><h2>Configurações</h2>
+        <p>A chave OpenRouter e o modelo usados para gerar música e imagens ficam salvos nesta instalação.</p>
+        <div class="fields">
+          <label class="field full">Chave OpenRouter<input type="password" value={key} autoComplete="new-password"
+            placeholder={health?.key_configured ? 'Chave salva · deixe vazio para manter ou cole outra para substituir' : 'Cole sua chave OpenRouter'}
+            onInput={e=>setKey(e.currentTarget.value)} />
+            <small>A chave nunca é exibida depois de salva. Arquivo local: local-data/settings.json</small></label>
+          <label class="field">Modelo para geração<select value={model} onChange={e=>setModel(e.currentTarget.value)}>
+            {health?.models.map(item=><option value={item.id}>{item.name} · US$ {item.usd_per_track} por faixa</option>)}
+          </select></label>
+          <div class={'settings-status '+(health?.key_configured?'configured':'missing')} role="status">{health?.key_configured ? 'Chave configurada neste Mac' : 'Nenhuma chave configurada'}</div>
+        </div>
+        <button type="button" disabled={busy||(!key.trim()&&model===health?.model)} onClick={saveKey}>Salvar configurações</button>
+        {!health?.key_configured && <small>Sem chave, você ainda pode montar vídeos usando seus próprios arquivos.</small>}
+      </section>}
       {page === 'today' && <section class="today-intro"><div><span class="eyebrow">SUA ESTEIRA DE HOJE</span><h2>O que vamos preparar para publicar hoje?</h2>
         <p>Escolha o formato, dê um nome e acompanhe a produção até o arquivo pronto.</p></div>
         <div class="step-track" aria-label="Etapas da produção">{['Planejar','Produzir','Conferir','Arquivo pronto'].map((label,index) =>
@@ -242,10 +259,10 @@ function App() {
               <select value={spec.visual_id || ''} onChange={e => change('visual_id',e.currentTarget.value || null)}>
                 <option value="">Selecione imagem ou vídeo</option>{inputs.filter(i => i.kind !== 'audio').map(i =>
                   <option value={i.id}>{i.name} · {i.kind === 'image' ? 'imagem' : Math.round(i.duration || 0) + ' s'}</option>)}</select></label>}
-            {(spec.audio_mode === 'generate' || (needsVisual && !spec.visual_id)) && <div class="field full key-row"><input type="password" value={key} autoComplete="off" aria-label="Chave OpenRouter" placeholder={health?.key_configured ? 'Chave configurada · informe para trocar' : 'Cole sua chave OpenRouter'}
-              onInput={e => setKey(e.currentTarget.value)} />
-              <select value={model} aria-label="Modelo de música" onChange={e => setModel(e.currentTarget.value)}>{health?.models.map(m => <option value={m.id}>{m.name}</option>)}</select>
-              <button type="button" class="secondary" disabled={busy} onClick={saveKey}>Salvar chave</button></div>}
+            {(spec.audio_mode === 'generate' || (needsVisual && !spec.visual_id)) && <div class="field full local-settings-callout">
+              <p>{health?.key_configured ? 'Geração configurada.' : 'Configure uma chave para gerar música ou imagem.'}</p>
+              <button type="button" class="secondary" onClick={()=>setPage('settings')}>Abrir Configurações</button>
+            </div>}
             {needsVisual && <label class="field">Qualidade<select value={spec.quality} onChange={e => change('quality',e.currentTarget.value)}>
                 <option value="standard">Padrão · HD</option><option value="high">Alta · Full HD</option></select></label>}
             {needsVisual && inputs.find(i => i.id === spec.visual_id)?.kind === 'video' && <label class="field full check"><input type="checkbox" checked={spec.loop_visual}
