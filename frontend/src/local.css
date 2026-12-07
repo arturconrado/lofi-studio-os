@@ -24,6 +24,7 @@ h1+p,.pane p {color:#a7a7b1;line-height:1.5}
 .advanced-settings {margin-top:22px;border-top:1px solid #343641;padding-top:18px}
 .advanced-settings summary {cursor:pointer;color:#f0d2aa;font-weight:700}.advanced-settings summary small {font-weight:400;color:#aaa8b3;margin-left:6px}
 .advanced-settings .fields {margin-top:18px}
+.local-audio-pick {margin-top:18px;max-width:640px}
 .local-info {min-height:280px;align-content:start;display:grid;gap:14px}
 .pane {background:#1b1d25;border:1px solid #343641;border-radius:20px;padding:28px;margin:18px 0}
 .section-label {margin-bottom:22px}

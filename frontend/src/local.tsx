@@ -10,7 +10,7 @@ type Spec = { title: string; outputs: string[]; audio_mode: string; audio_id: st
 type Quote = { tracks: number; images: number; estimated_usd: number; model: string; spec_sha256: string };
 type DeliveryReport = { sha256: string; verdict: 'APPROVED'|'REJECTED'|'INDETERMINATE'; stale?: boolean; message?: string; measurements?: {audio?:{integrated_lufs:number|null;lra_lu:number|null;true_peak_dbtp:number|null}}; rules: {id:string;measured:unknown;target:unknown;tolerance:unknown;distance:number|null;status:string;why:string;fix:string;command:string;measurement_command:string}[] };
 
-const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'generate', audio_id: null, visual_id: null,
+const defaults: Spec = { title: '', outputs: ['music'], audio_mode: 'upload', audio_id: null, visual_id: null,
   seconds: 60, short_start: 0, short_seconds: 30, loop_visual: false, theme: '', music_brief: '', quality: 'standard' };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -102,7 +102,8 @@ function App() {
         request<Health>('/api/local/health'), request<{inputs:Input[]}>('/api/local/inputs'),
         request<{jobs:Job[]}>('/api/local/jobs'),
       ]);
-      setHealth(h); setInputs(i.inputs); setJobs(j.jobs); setError('');
+      setHealth(h); setInputs(i.inputs); setJobs(j.jobs);
+      setError(previous => /Não consegui acessar o estúdio|O estúdio interrompeu a conexão/.test(previous) ? '' : previous);
     } catch (e) { setError((e as Error).message); }
   };
   useEffect(() => {
@@ -165,8 +166,7 @@ function App() {
     [[30,'30 segundos'],[60,'1 minuto'],[120,'2 minutos'],[180,'3 minutos']] :
     [[30,'30 segundos'],[120,'2 minutos'],[1800,'30 minutos'],[3600,'1 hora'],[4920,'1 hora e 22 minutos']];
   const offeredDuration = durationOptions.some(([value]) => value === spec.seconds);
-  const activeStep = !jobs.length ? 0 : ['QUEUED','RUNNING'].includes(jobs[0].status) ? 1 :
-    jobs[0].status === 'COMPLETED' ? 3 : jobs[0].status === 'FAILED' ? 2 : 1;
+  const activeStep = !jobs.length ? 0 : jobs[0].status === 'COMPLETED' ? 3 : 1;
   return <div class="local-shell">
     <header class="local-header"><div><span class="eyebrow">LO-FI VIBE CODING · ESTÚDIO LOCAL</span>
       <h1>Da ideia ao arquivo final.</h1><p>Escolha o formato, descreva sua ideia e acompanhe a criação. Enviar arquivos é opcional.</p></div>
@@ -181,7 +181,7 @@ function App() {
           <button type="button" class={page === id ? 'active' : ''} aria-current={page === id ? 'page' : undefined}
             onClick={() => setPage(id)}>{label}</button>)}
       </nav>
-      {page === 'today' && <section class="today-intro"><div><span class="eyebrow">SUA ESTEIRA DE HOJE</span><h2>O que vamos publicar hoje?</h2>
+      {page === 'today' && <section class="today-intro"><div><span class="eyebrow">SUA ESTEIRA DE HOJE</span><h2>O que vamos preparar para publicar hoje?</h2>
         <p>Escolha o formato, dê um nome e acompanhe a produção até o arquivo pronto.</p></div>
         <div class="step-track" aria-label="Etapas da produção">{['Planejar','Produzir','Conferir','Arquivo pronto'].map((label,index) =>
           <span class={index === activeStep ? 'current' : index < activeStep ? 'done' : ''}>{index + 1} · {label}</span>)}</div>
@@ -208,23 +208,29 @@ function App() {
             {!offeredDuration && <input type="number" min="2" max="28800" value={spec.seconds}
               aria-label="Duração personalizada em segundos" onInput={e => change('seconds',Number(e.currentTarget.value))}/>}</label>
         </div>
+        {selected === 'music' && spec.audio_mode === 'upload' && <label class="field local-audio-pick">Arquivo de áudio
+          <input type="file" accept="audio/*,.m4a,.flac" onChange={e => upload('audio',e.currentTarget.files?.[0])}/>
+          <select value={spec.audio_id || ''} onChange={e => change('audio_id',e.currentTarget.value || null)}>
+            <option value="">Escolha um áudio salvo neste Mac</option>{inputs.filter(i => i.kind === 'audio').map(i =>
+              <option value={i.id}>{i.name} · {Math.round(i.duration || 0)} s</option>)}</select>
+          <small>Sem chave ou custo de geração. A trilha precisa cobrir a duração escolhida.</small></label>}
         <details class="advanced-settings" open={page === 'workshop'}><summary>Arquivos e ajustes <small>opcional</small></summary>
           <div class="fields">
             <div class="field full"><span>Trilha sonora</span><div class="radio-row">
               <label><input type="radio" checked={spec.audio_mode === 'upload'} onChange={() => change('audio_mode','upload')}/> Usar arquivo próprio</label>
               <label><input type="radio" checked={spec.audio_mode === 'generate'} onChange={() => change('audio_mode','generate')}/> Gerar música com OpenRouter</label></div></div>
-            {spec.audio_mode === 'upload' ? <label class="field full">Envie áudio MP3, WAV, M4A ou FLAC
+            {spec.audio_mode === 'upload' && selected !== 'music' ? <label class="field full">Envie áudio MP3, WAV, M4A ou FLAC
               <input type="file" accept="audio/*,.m4a,.flac" onChange={e => upload('audio',e.currentTarget.files?.[0])}/>
               <select value={spec.audio_id || ''} onChange={e => change('audio_id',e.currentTarget.value || null)}>
                 <option value="">Selecione um áudio enviado</option>{inputs.filter(i => i.kind === 'audio').map(i =>
                   <option value={i.id}>{i.name} · {Math.round(i.duration || 0)} s</option>)}</select>
               <small>O arquivo precisa cobrir a duração escolhida.</small></label>
-            : <div class="field full"><label>Clima e tema (opcional)<input value={spec.theme} placeholder="Ex. Natal acolhedor, neve na janela"
+            : spec.audio_mode === 'generate' ? <div class="field full"><label>Clima e tema (opcional)<input value={spec.theme} placeholder="Ex. Natal acolhedor, neve na janela"
               onInput={e => change('theme',e.currentTarget.value)} /></label>
               <label>Como deve soar? (opcional)<input value={spec.music_brief} placeholder="Ex. Piano suave e sinos discretos"
                 onInput={e => change('music_brief',e.currentTarget.value)} /></label>
               <small>{health?.key_configured ? 'Geração online configurada.' : 'Para gerar música ou imagem, salve sua chave OpenRouter.'}</small>
-            </div>}
+            </div> : null}
             {needsVisual && <label class="field full">Imagem ou vídeo de fundo (opcional)<input type="file" accept="image/*,video/*"
               onChange={e => { const f = e.currentTarget.files?.[0]; if(f) upload(f.type.startsWith('image/') ? 'image' : 'video',f); }}/>
               <select value={spec.visual_id || ''} onChange={e => change('visual_id',e.currentTarget.value || null)}>

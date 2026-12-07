@@ -183,3 +183,14 @@ Limites declarados: o áudio gerado pelo Veo pode conter música ou fala apesar 
 | Correção automática de silêncio, perfil, bitrate e enquadramento | **Não incluída** | Remover silêncios ou alterar imagem/codec exige decisão editorial; o comando de medição/correção é exibido. O fluxo de exportação antigo não tem editor de mídia interativo. |
 
 Validação local: `python -m pytest -q tests test_qc.py` com PostgreSQL temporário (454 aprovados); `npx tsc --noEmit`, Vitest (51 aprovados) e build Vite. FFmpeg real aprovou mídia conforme, reprovou volume fora do alvo e Short de 190 s, e aprovou a mídia após correção de loudness. Testado também relatório desatualizado após troca de bytes e falha legível quando FFmpeg está ausente. Implantado: não. Nenhum upload ou chamada paga foi feito. Quota no Google Cloud e resultado real de Content ID continuam dependentes de verificação externa pelo proprietário.
+
+## Jornada comercial no Docker local — implementação parcial
+
+| Área | Estado | Evidência |
+|---|---|---|
+| Entrada Hoje e menu por resultado | **Implementado no estúdio local** | `frontend/src/local.tsx`: Hoje padrão, Canal, Crescer e Oficina; música com arquivo próprio como caminho sem chave/custo, título e duração à vista, controles restantes recolhidos. |
+| Produção, retomada e arquivos | **Implementado** | Reutiliza a fila JSON durável de `studio/local_jobs.py`; estado sobrevive ao F5; saída previsível aparece no cartão e em `local-data/outputs`. |
+| Co-piloto, DNA de canal e upload YouTube | **Não conectado neste contêiner** | Canal/Crescer explicam que perfil, métricas e OAuth não estão disponíveis aqui. O Docker local produz e mede arquivos; não publica. Não há endpoint `/api/copilot` nesta entrada. |
+| Fluxo E2E de Natal | **Executado** | Música própria `Jingle Bells`, licença CC BY 3.0, transformada para 3.632 s; custo estimado US$ 0; job `62991343-d52b-4bc5-a1b8-a73c99c03cf3` concluído; FFprobe confirmou 3.632 s; F5 retomou o cartão. Pasta `local-data/outputs/2026-12-07_cancao-de-natal-teste-1h32s_62991343/`. |
+
+Limite: o caminho comprovado chega a um arquivo local pronto, não a um upload YouTube aprovado. A aplicação principal ainda é necessária para perfil de canal, quota YouTube e publicação autenticada.
