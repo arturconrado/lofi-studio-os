@@ -5,6 +5,8 @@
 - **Docker no Mac:** `compose.local.yaml` reutiliza a imagem Docker existente para servir `studio.local_api` em `127.0.0.1:8765`; `scripts/start-docker-local.sh` verifica Docker Desktop, inicia e aguarda a API antes de abrir o navegador. A pasta `local-data/` do Mac é montada no contêiner para manter saídas e ajustes. A execução de ponta a ponta no Docker depende de Docker Desktop ativo no Mac; os testes da API e do compilador de interface continuam locais.
 
 - **Implementado e verificado com mídia local:** `scripts/start-local.sh` instala dependências no primeiro início e abre a interface Preact servida pelo FastAPI em loopback. `studio/local_api.py` recebe áudio e imagem/vídeo e informa os pré-requisitos. `studio/local_jobs.py` mantém uma fila persistente, saídas por produção e logs. `studio/video_export.py::render_local` verifica o MP4 completo. Quatro fluxos de produção foram exercitados com mídia de exemplo: música, short, vídeo longo e combinado.
+- **Configuração de geração local:** a aba Configurações salva chave e modelo em `local-data/settings.json`; a API retorna somente `key_configured` e `model`, e gravação usa arquivo atômico com permissão `0600`. O volume Docker preserva o arquivo entre reinícios. Uma chave de ambiente não é copiada para o JSON ao salvar só o modelo.
+- **Direção musical em texto livre local:** a habilidade de direção orienta o compositor existente a converter brief em qualquer idioma para termos musicais concisos em inglês, preservando BPM, tonalidade, instrumentos, ritmo, baixo e restrições explícitas. Também interpreta temas: Ano Novo como passagem reflexiva e esperançosa; Natal reconhecível com sinos recorrentes e audíveis, mas abaixo do Rhodes e da batida; Carnaval usa as pistas culturais do briefing e, no contexto brasileiro, pode sugerir síncope e percussão leve. Esses detalhes ficam subordinados ao nicho. A duração selecionada na produção é a fonte de verdade. É parte do prompt da geração existente, sem chamada ou dependência nova.
 - **Composição OpenRouter:** reaproveita `studio/music_direction.py`, `studio/quality_gate.py` e `studio/audio_mix.py`. A composição foi testada com resposta local simulada baseada numa gravação original salva no projeto, incluindo cotação, confirmação de custo, masterização e entrega. A chamada real ao provedor depende de chave e rede no computador do usuário.
 - **Limite editorial:** os MP4 e os áudios gerados localmente ainda requerem revisão por uma pessoa antes de publicar. A operação local parte de uma imagem ou vídeo enviados pelo usuário e de uma trilha enviada ou gerada.
 
@@ -38,7 +40,7 @@ Estados: **Existente** (comportamento efetivo e testado), **Parcial** (existe, m
 | 6 | Revisão visual da saída real | **Existente** | `semantic_review` com quadros reais e bloqueio na montagem (`require_semantic_segments`). Agora neutro quanto ao elenco fora da identidade canônica. |
 | 7 | Edição com impacto: o que muda, o que se mantém, aprovações perdidas e custo | **Parcial** | Reedição sem nova música (#100), assinaturas que invalidam só o trecho afetado e edição de metadados sem tocar mídia. Não há relatório de impacto antes da edição. |
 | 8 | Catálogo e publicação de vídeos existentes | **Implementado (prompts 1/2)** | `channel_audit.py`: catálogo, regras por perfil, propriedade validada no servidor, confirmação explícita e releitura. A miniatura ainda é só revisão manual. O caso "nova mídia exige nova publicação" está documentado, sem fluxo dedicado. |
-| 9 | Memória ligando referência, perfil, escolhas, revisões, publicação e resultados | **Parcial** | `channel_memory.py` (snapshots, referências e experimentos por canal), `channel_audit_events` e `audit`. Falta ligar a revisão produzida ao resultado observado. |
+| 9 | Memória ligando referência, perfil, escolhas, revisões, publicação e resultados | **Parcial** | `channel_memory.py` recupera snapshots, referências, experimentos, observações perceptivas e princípios de briefs humanos revisados; o harness local também coleta feedback do operador em `editorial-learnings.json` e o recupera por tema. Ambos chegam ao prompt como orientação episódica subordinada ao perfil da receita. Continua faltando ligar a revisão produzida ao resultado observado. |
 | 10 | Jornada única com próximo passo, impedimento e custo | **Parcial** | Telas existentes por área (#102 jornada do portal). Falta o painel do projeto com referências, versões, pendências e decisões. |
 
 ## Etapa 1 — o que foi implementado agora
@@ -168,3 +170,30 @@ Limites declarados: o áudio gerado pelo Veo pode conter música ou fala apesar 
 - `ops/auto-deploy.sh` reaproveita backup, ativação, saúde e rollback para imagem previamente construída. Valida label/requirements; o caminho incremental segue bloqueando mudanças de dependência. Chave restrita e políticas de aprovação preservadas.
 - Validado: testes de gates e workflow em `tests/test_workshop_deploy.py`, actionlint, shellcheck e suíte do PR.
 - Implantado: aguarda a execução protegida; evidências e resultado no PR/Notion. Nenhuma geração paga é parte desta entrega.
+
+## Harness de QC e publicação — PR em andamento
+
+| Área | Estado | Evidência |
+|---|---|---|
+| Rule pack do YouTube | **Implementado** | `rules/youtube-2026.1.json` mantém alvos, tolerâncias, camada, fontes, comandos, correções e teto de uploads. As decisões de Short e miniatura são lidas do pack. |
+| Probe local no arquivo | **Implementado** | `studio/delivery_qc.py`: FFprobe, EBU R128, blackdetect, silencedetect, diferença A/V, decodificação completa, SHA-256 e miniatura. Resultado bruto + regras é salvo junto à saída local; troca de bytes invalida a medição. |
+| UI local e correções | **Implementado** | `frontend/src/local.tsx`: veredito, medidas, alvos, pendências, comandos copiáveis e revisão humana. Loudnorm e corte de Short produzem arquivo novo e remede; o original fica preservado. |
+| Gate no envio ao YouTube | **Implementado** | `studio/youtube_publish.py`: fluxo de exportação mede antes de enfileirar; piloto exige checagem atual aprovada, metadados com hash e recibos humanos. `run_one` mede de novo antes do upload. A miniatura de piloto aprovada também é medida. |
+| Cota antes da produção | **Implementado como estimativa local** | `GET /api/youtube/publications/quota` usa o pack atual e tentativas deste estúdio. `studio/productions.py` bloqueia início pago quando a estimativa chega a zero; não contabiliza consumo fora deste workspace. |
+| Interface e documentação | **Implementado** | `docs/LOCAL.md` documenta instalação, uso, estados e limites. `Dockerfile` copia o rule pack para runtime. |
+| Content ID / direitos | **Decisão humana obrigatória** | Evidência textual e confirmação são registradas antes do gate. A API do YouTube não oferece ao harness uma leitura automática de reivindicações Content ID antes do envio. |
+| Correção automática de silêncio, perfil, bitrate e enquadramento | **Não incluída** | Remover silêncios ou alterar imagem/codec exige decisão editorial; o comando de medição/correção é exibido. O fluxo de exportação antigo não tem editor de mídia interativo. |
+
+Validação local: `python -m pytest -q tests test_qc.py` com PostgreSQL temporário (454 aprovados); `npx tsc --noEmit`, Vitest (51 aprovados) e build Vite. FFmpeg real aprovou mídia conforme, reprovou volume fora do alvo e Short de 190 s, e aprovou a mídia após correção de loudness. Testado também relatório desatualizado após troca de bytes e falha legível quando FFmpeg está ausente. Implantado: não. Nenhum upload ou chamada paga foi feito. Quota no Google Cloud e resultado real de Content ID continuam dependentes de verificação externa pelo proprietário.
+
+## Jornada comercial no Docker local — implementação parcial
+
+| Área | Estado | Evidência |
+|---|---|---|
+| Entrada Hoje e menu por resultado | **Implementado no estúdio local** | `frontend/src/local.tsx`: Hoje padrão, Canal, Crescer e Oficina; música com arquivo próprio como caminho sem chave/custo, título e duração à vista, controles restantes recolhidos. |
+| Produção, retomada e arquivos | **Implementado** | Reutiliza a fila JSON durável de `studio/local_jobs.py`; estado sobrevive ao F5; saída previsível aparece no cartão e em `local-data/outputs`. |
+| Co-piloto, DNA de canal e upload YouTube | **Não conectado neste contêiner** | Canal/Crescer explicam que perfil, métricas e OAuth não estão disponíveis aqui. O Docker local produz e mede arquivos; não publica. Não há endpoint `/api/copilot` nesta entrada. |
+| Fluxo E2E de Natal | **Executado; estilo reprovado** | Música própria `Jingle Bells`, licença CC BY 3.0, transformada para 3.632 s; custo estimado US$ 0; job `62991343-d52b-4bc5-a1b8-a73c99c03cf3` concluído; FFprobe confirmou 3.632 s; F5 retomou o cartão. Não representa Lo-Fi final. Pasta `local-data/outputs/2026-12-07_cancao-de-natal-teste-1h32s_62991343/`. |
+| Direção gerada Natal + lo-fi | **Ajustada; geração não testada** | `studio/local_harness.py` deixa lo-fi dominante e restringe sinos a acentos distantes; exclui celesta, glockenspiel, arranjo orquestral, melodia de canção e ritmo de jingle. Um teste verifica a preservação byte a byte do prompt fora do tema natalino. |
+
+Limite: o caminho comprovado chega a um arquivo local pronto, não a um upload YouTube aprovado. A aplicação principal ainda é necessária para perfil de canal, quota YouTube e publicação autenticada.

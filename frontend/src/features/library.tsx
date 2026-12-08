@@ -20,6 +20,7 @@ const GROUPS: Record<string, string[]> = {
 
 type Publication = { id: string; channel_id: string; title: string; description: string; intent?: string; primary_phrase?: string; keywords?: string[]; publication_metadata?: { seconds?: number; growth_context?: Record<string, string> }; pilot_id?: string | null; privacy: string; made_for_kids?: boolean; actual_privacy: string | null; state: string; video_id: string | null; detail: string; bytes_sent?: number; created_at: string };
 type PilotCandidate = { pilot_id: string; channel_id: string; title: string; seconds: number; thumbnail_url: string; video_url: string; approved_at: string | null; created_at: string };
+type DeliveryReport = { verdict: 'APPROVED'|'REJECTED'|'INDETERMINATE'; sha256:string; measurements: { audio?: { integrated_lufs?: number|null; true_peak_dbtp?: number|null } }; rules: { id:string; status:string; gate:boolean; measured:any; target:any; tolerance:any; why:string; fix:string; command:string; measurement_command:string }[] };
 const PUB_STATE: Record<string, [string, string]> = { uploaded: ['ok', 'No YouTube'], ready: ['ok', 'Pronto para publicar'], queued: ['info', 'Na fila'], uploading: ['violet', 'Enviando'], held: ['', 'Pausado pela agenda'],
   interrupted: ['warn', 'Interrompido'], uncertain: ['warn', 'Incerto'], failed: ['bad', 'Falhou'], deleted: ['', 'Excluído'] };
 
@@ -45,6 +46,11 @@ function Publications({ cid }: { cid: string }) {
   const [readyMetadata, setReadyMetadata] = useState<any>(null);
   const [confirmPublication, setConfirmPublication] = useState(false);
   const [confirmRights, setConfirmRights] = useState(false);
+  const [confirmContentId, setConfirmContentId] = useState(false);
+  const [rightsEvidence, setRightsEvidence] = useState('');
+  const [contentIdEvidence, setContentIdEvidence] = useState('');
+  const [deliveryReport, setDeliveryReport] = useState<DeliveryReport|null>(null);
+  const [deliveryBusy, setDeliveryBusy] = useState(false);
   const [readyPrivacy, setReadyPrivacy] = useState('private');
   const [readyKids, setReadyKids] = useState<boolean | null>(null);
   const saveText = async () => {
@@ -53,6 +59,7 @@ function Publications({ cid }: { cid: string }) {
     if (ok !== undefined) { setEditing(null); pubs.reload(); }
   };
   const generateGrowthPackage = async (source: Publication, ready = false) => {
+    if (ready && deliveryReport?.verdict !== 'APPROVED') { setGrowthNote('Verifique primeiro o arquivo e os dados atuais da publicação.'); return; }
     if (!growthCost) { setGrowthNote('Marque a autorização de custo máximo de US$ 0,10 antes de gerar.'); return; }
     setGrowthBusy(true); setGrowthNote('Reunindo observações do YouTube Studio e histórico comparável…');
     const requestId = uuid();
@@ -63,14 +70,25 @@ function Publications({ cid }: { cid: string }) {
     if (result) {
       const memorySources = [...new Set((result.channel_memory?.items || []).flatMap((item:any) => item.source_ids || []))];
       const nativeGrowth = { generated: true, request_id: requestId, primary_phrase_source: result.primary_phrase_source, search_phrase_options: result.search_phrase_options, historical_context: result.historical_context, reference_editorial_leads: result.reference_editorial_leads, channel_memory_version: result.channel_memory?.version || null, channel_memory_source_ids: memorySources, cost_usd: result.cost_usd ?? null, generated_at: new Date().toISOString() };
-      if (ready) { setReadyTitle(result.title); setReadyDescription(result.description); setReadyPhrase(result.primary_phrase); setReadyMetadata({ native_growth: nativeGrowth }); }
+      if (ready) { setReadyTitle(result.title); setReadyDescription(result.description); setReadyPhrase(result.primary_phrase); setReadyMetadata({ native_growth: nativeGrowth }); setDeliveryReport(null); }
       else { setEditTitle(result.title); setText(result.description); setEditPhrase(result.primary_phrase); setEditMetadata({ native_growth: nativeGrowth }); setConfirmEdit(false); }
       setGrowthNote(`Sugestão baseada em ${result.primary_phrase_source === 'observed_youtube_studio_contextual' ? 'termos do YouTube Studio compatíveis com o vídeo' : result.primary_phrase_source === 'user_selected' ? 'sua frase escolhida e compatível com o vídeo' : 'contexto do vídeo'}${result.channel_memory?.items?.length ? ` · memória deste canal: ${result.channel_memory.items.length} evidência(s)` : ''}${result.reference_editorial_leads?.length ? ` · ${result.reference_editorial_leads.length} referência(s) comparável(is) considerada(s) como inspiração` : ''}${result.cost_usd != null ? ` · custo: US$ ${Number(result.cost_usd).toFixed(4)}` : ''}. Idioma editorial: ${result.editorial_contract?.language || 'perfil do canal'}. Confira também nomes próprios e textos curtos antes de salvar.`);
       setGrowthCost(false);
     }
     setGrowthBusy(false);
   };
-  const authorizeReady = async () => { if (!readyForReview || readyKids === null) return; const ok = await attempt(() => post(`/api/youtube/publications/${readyForReview.id}/authorize-ready`, { confirm_review: true, confirm_rights: true, privacy: readyPrivacy, made_for_kids: readyKids, title: readyTitle, description: readyDescription, intent: readyForReview.intent || 'coding_focus', primary_phrase: readyPhrase, publication_metadata: readyMetadata }), 'Publicação autorizada para envio'); if (ok !== undefined) { setReadyForReview(null); setConfirmPublication(false); setConfirmRights(false); setReadyKids(null); pubs.reload(); candidates.reload(); } };
+  const checkDelivery = async () => {
+    if (!readyForReview) return;
+    setDeliveryBusy(true);
+    const result = await attempt(() => post<DeliveryReport>(`/api/youtube/publications/${readyForReview.id}/delivery-check`, {
+      confirm_review: confirmPublication, confirm_rights: confirmRights, rights_evidence: rightsEvidence,
+      confirm_content_id: confirmContentId, content_id_evidence: contentIdEvidence,
+      title: readyTitle, description: readyDescription,
+    }), 'Verificação do arquivo concluída');
+    if (result) setDeliveryReport(result);
+    setDeliveryBusy(false);
+  };
+  const authorizeReady = async () => { if (!readyForReview || readyKids === null || deliveryReport?.verdict !== 'APPROVED') return; const ok = await attempt(() => post(`/api/youtube/publications/${readyForReview.id}/authorize-ready`, { confirm_review: true, confirm_rights: true, rights_evidence: rightsEvidence, confirm_content_id: true, content_id_evidence: contentIdEvidence, privacy: readyPrivacy, made_for_kids: readyKids, title: readyTitle, description: readyDescription, intent: readyForReview.intent || 'coding_focus', primary_phrase: readyPhrase, publication_metadata: readyMetadata }), 'Publicação autorizada para envio'); if (ok !== undefined) { setReadyForReview(null); setConfirmPublication(false); setConfirmRights(false); setConfirmContentId(false); setRightsEvidence(''); setContentIdEvidence(''); setDeliveryReport(null); setReadyKids(null); pubs.reload(); candidates.reload(); } };
   const preparePilot = async (candidate: PilotCandidate) => {
     setPreparing(candidate.pilot_id);
     const result = await attempt(() => post(`/api/youtube/publications/pilots/${candidate.pilot_id}/prepare`, { request_id: uuid(), channel_id: cid }), 'Vídeo adicionado à fila de revisão para publicação. Nenhum envio foi iniciado.');
@@ -118,7 +136,7 @@ function Publications({ cid }: { cid: string }) {
               <td><Pill tone={tone}>{label}</Pill>{p.detail && <div class="faint" style={{ fontSize: '12px', marginTop: '4px' }}>{p.detail}</div>}</td>
               <td>{p.actual_privacy || p.privacy}</td><td class="faint">{ago(p.created_at)}</td>
               <td style={{ textAlign: 'right' }}>
-                {p.state === 'ready' && <button class="btn primary sm" onClick={() => { setReadyForReview(p); setReadyTitle(p.title); setReadyDescription(p.description || ''); setReadyPhrase(p.primary_phrase || ''); setReadyPrivacy(p.privacy || 'private'); setReadyKids(typeof p.made_for_kids === 'boolean' ? p.made_for_kids : null); setReadyMetadata(null); setGrowthCost(false); setGrowthNote(''); setConfirmPublication(false); setConfirmRights(false); }}>Revisar publicação</button>}
+                {p.state === 'ready' && <button class="btn primary sm" onClick={() => { setReadyForReview(p); setReadyTitle(p.title); setReadyDescription(p.description || ''); setReadyPhrase(p.primary_phrase || ''); setReadyPrivacy(p.privacy || 'private'); setReadyKids(typeof p.made_for_kids === 'boolean' ? p.made_for_kids : null); setReadyMetadata(null); setGrowthCost(false); setGrowthNote(''); setConfirmPublication(false); setConfirmRights(false); setConfirmContentId(false); setRightsEvidence(''); setContentIdEvidence(''); setDeliveryReport(null); }}>Revisar publicação</button>}
                 {p.state === 'held' && <button class="btn sm" onClick={() => release(p)}>Liberar envio</button>}
                 {p.state === 'failed' && !p.video_id && !p.bytes_sent && <button class="btn sm" onClick={() => retry(p)}>Tentar novamente após reconectar</button>}
                 {p.state === 'uploaded' && <div class="row tight" style={{ justifyContent: 'flex-end' }}>
@@ -135,12 +153,23 @@ function Publications({ cid }: { cid: string }) {
         <Check checked={growthCost} onChange={setGrowthCost}>Autorizo o custo máximo de US$ 0,10 para gerar a sugestão</Check>
         <button class="btn" disabled={growthBusy || !readyForReview} onClick={() => readyForReview && generateGrowthPackage(readyForReview, true)}>{growthBusy ? 'Gerando…' : 'Gerar título e descrição com Growth'}</button>
         {growthNote && <p class="faint" role="status">{growthNote}</p>}
-        <label class="field"><span>Título</span><input class="input" maxLength={100} value={readyTitle} onInput={e => setReadyTitle((e.target as HTMLInputElement).value)} /></label>
-        <label class="field"><span>Descrição</span><textarea class="textarea" maxLength={5000} value={readyDescription} onInput={e => setReadyDescription((e.target as HTMLTextAreaElement).value)} /></label>
+        <label class="field"><span>Título</span><input class="input" maxLength={100} value={readyTitle} onInput={e => { setReadyTitle((e.target as HTMLInputElement).value); setDeliveryReport(null); }} /></label>
+        <label class="field"><span>Descrição</span><textarea class="textarea" maxLength={5000} value={readyDescription} onInput={e => { setReadyDescription((e.target as HTMLTextAreaElement).value); setDeliveryReport(null); }} /></label>
         <h4>Palavras-chave</h4><p>{readyForReview?.keywords?.join(', ')}</p>
         <Check checked={confirmPublication} onChange={setConfirmPublication}>Conferi o vídeo, os dados e o idioma editorial dos textos, inclusive nomes próprios e capítulos</Check>
-        <Check checked={confirmRights} onChange={setConfirmRights}>Confirmo os direitos para publicar este vídeo e esta música</Check>
-        <div class="row"><button class="btn primary" disabled={!readyMetadata?.native_growth?.generated || !confirmPublication || !confirmRights || readyKids === null} onClick={authorizeReady}>Publicar no YouTube</button><button class="btn ghost" onClick={() => setReadyForReview(null)}>Fechar</button></div>
+        <Check checked={confirmRights} onChange={value => { setConfirmRights(value); setDeliveryReport(null); }}>Revisei os direitos de uso do vídeo e da música</Check>
+        <label class="field"><span>Origem dos direitos (mínimo 12 caracteres)</span><textarea class="textarea" value={rightsEvidence} onInput={e => { setRightsEvidence((e.target as HTMLTextAreaElement).value); setDeliveryReport(null); }} placeholder="Ex.: composição própria; licença arquivada em…" /></label>
+        <Check checked={confirmContentId} onChange={value => { setConfirmContentId(value); setDeliveryReport(null); }}>Conferi Content ID no YouTube Studio</Check>
+        <label class="field"><span>Resultado de Content ID (mínimo 12 caracteres)</span><textarea class="textarea" value={contentIdEvidence} onInput={e => { setContentIdEvidence((e.target as HTMLTextAreaElement).value); setDeliveryReport(null); }} placeholder="Ex.: nenhuma reivindicação; verificado em…" /></label>
+        <button class="btn" disabled={!confirmPublication || !confirmRights || !confirmContentId || rightsEvidence.trim().length<12 || contentIdEvidence.trim().length<12 || deliveryBusy} onClick={checkDelivery}>{deliveryBusy ? 'Medindo arquivo…' : 'Verificar arquivo e dados'}</button>
+        {deliveryReport && <section class={`delivery-report ${deliveryReport.verdict.toLowerCase()}`} aria-live="polite">
+          <h3>{deliveryReport.verdict}</h3>
+          <p>{deliveryReport.measurements.audio?.integrated_lufs == null ? 'Loudness sem medição' : `${deliveryReport.measurements.audio.integrated_lufs} LUFS · alvo ${String(deliveryReport.rules.find(rule=>rule.id==='audio.loudness')?.target)} ±${String(deliveryReport.rules.find(rule=>rule.id==='audio.loudness')?.tolerance)}`}</p>
+          <p class="mono">SHA-256: {deliveryReport.sha256}</p>
+          {deliveryReport.rules.filter(rule => rule.gate && rule.status !== 'APPROVED').map(rule => <article class="delivery-issue"><b>{rule.id}: {rule.status}</b><p>{rule.why || `Medido: ${JSON.stringify(rule.measured)} · alvo: ${JSON.stringify(rule.target)} · tolerância: ${JSON.stringify(rule.tolerance)}`}</p><p>{rule.fix}</p><code>{rule.measurement_command}</code><button class="btn sm" onClick={() => navigator.clipboard.writeText(rule.measurement_command)}>Copiar comando de medição</button></article>)}
+          <details><summary>Ver medidas e resultado de todas as regras</summary>{deliveryReport.rules.map(rule => <article class="delivery-issue"><b>{rule.id}: {rule.status}</b><p>Medido: {JSON.stringify(rule.measured)} · alvo: {JSON.stringify(rule.target)} · tolerância: {JSON.stringify(rule.tolerance)}</p>{rule.why && <p>{rule.why}</p>}</article>)}</details>
+        </section>}
+        <div class="row"><button class="btn primary" disabled={deliveryReport?.verdict!=='APPROVED' || !readyMetadata?.native_growth?.generated || !confirmPublication || !confirmRights || !confirmContentId || readyKids === null} onClick={authorizeReady}>Publicar no YouTube</button><button class="btn ghost" onClick={() => setReadyForReview(null)}>Fechar</button></div>
       </Dialog>
       <Dialog open={!!editing} onClose={() => setEditing(null)} title={`Título e descrição · ${editing?.title || ''}`}>
         <p class="faint" style={{ fontSize: '13px' }}>Gere uma sugestão contextual com os termos observados no YouTube Studio e revise o resultado antes de atualizar o vídeo.</p>

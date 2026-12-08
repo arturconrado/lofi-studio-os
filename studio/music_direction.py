@@ -33,6 +33,7 @@ def composition_request(plan_data, sequence):
         bpm = requested_tempo(brief, sequence)
     moods = music.get('moods') or DEFAULT_MOODS
     keys = music.get('keys') or DEFAULT_KEYS
+    duration = int(plan_data.get('seconds') or 120)
     title = f"{str(plan_data.get('title') or 'Original Lo-Fi')[:55]} · {sequence:03}"
     theme = str(plan_data.get('creative_theme') or plan_data.get('theme') or '').strip()
     direction = [base]
@@ -53,7 +54,7 @@ def composition_request(plan_data, sequence):
         f'create a new melody and progression in {keys[(sequence - 1) % len(keys)]}, '
         f'mood {moods[(sequence - 1) % len(moods)]}. Do not reuse an existing song. '
         + music_identity_clause(recipe) + ' These are musical design '
-        'intentions, not claims of neurological treatment. Complete around 120 seconds with '
+        f'intentions, not claims of neurological treatment. Complete around {duration} seconds with '
         'a natural ending.'
     ])
     return {'title': title, 'bpm': bpm, 'prompt': '\n'.join(direction)}

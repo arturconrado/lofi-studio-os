@@ -1,0 +1,357 @@
+{
+  "version": "youtube-2026.1",
+  "sources": {
+    "shorts": "https://support.google.com/youtube/answer/15424877",
+    "encoding": "https://support.google.com/youtube/answer/1722171",
+    "api_video": "https://developers.google.com/youtube/data/reference/rest/v3/videos",
+    "quota": "https://developers.google.com/youtube/data/determine_quota_cost",
+    "thumbnail": "https://developers.google.com/youtube/v3/docs/thumbnails/set",
+    "thumbnail_help": "https://support.google.com/youtube/answer/72431",
+    "oauth": "https://developers.google.com/youtube/data/guides/authentication",
+    "copyright": "https://support.google.com/youtube/answer/2797466",
+    "content_id": "https://support.google.com/youtube/answer/6013276",
+    "editorial": "https://support.google.com/youtube/answer/9288567"
+  },
+  "probe": {
+    "blackdetect_min_duration_s": 0.1,
+    "blackdetect_pixel_threshold": 0.1,
+    "silencedetect_noise_db": -50,
+    "silencedetect_min_duration_s": 0.1,
+    "reference_width_px": 1920,
+    "reference_height_px": 1080,
+    "human_evidence_min_chars": 12
+  },
+  "rules": [
+    {
+      "id": "short.duration",
+      "layer": "technical",
+      "target": "short",
+      "tolerance_s": 0,
+      "limit_s": 180,
+      "severity": "error",
+      "gate": true,
+      "source": "shorts",
+      "measure": "ffprobe format.duration",
+      "fix": "Reduza o trecho para no máximo 180 segundos e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "short.aspect",
+      "layer": "technical",
+      "target": "square_or_vertical",
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "shorts",
+      "measure": "ffprobe video width / height",
+      "fix": "Reenquadre para vídeo quadrado ou vertical e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "video.container",
+      "layer": "technical",
+      "target": "mp4",
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe format_name",
+      "fix": "Exporte como MP4 e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -show_entries format=format_name -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "video.codec",
+      "layer": "technical",
+      "target": "h264_high",
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe codec_name + profile",
+      "fix": "Reencode com H.264 High Profile e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "audio.codec",
+      "layer": "technical",
+      "target": "aac_lc",
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe codec_name + profile",
+      "fix": "Reencode o áudio como AAC-LC e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,profile -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "audio.sample_rate",
+      "layer": "technical",
+      "target_hz": 48000,
+      "tolerance_hz": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe audio sample_rate",
+      "fix": "Reencode o áudio a 48 kHz e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "audio.channels",
+      "layer": "technical",
+      "target": "stereo",
+      "target_channels": 2,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe audio channels",
+      "fix": "Reencode o áudio em estéreo e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams a:0 -show_entries stream=channels -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "audio.bitrate",
+      "layer": "policy",
+      "target_bps": 384000,
+      "tolerance_bps": 0,
+      "severity": "review",
+      "gate": false,
+      "source": "encoding",
+      "measure": "ffprobe audio bit_rate",
+      "fix": "O alvo local de 384 kbps é mais alto que o recomendado pelo YouTube; use AAC-LC entre 128 e 256 kbps se quiser seguir a recomendação oficial.",
+      "measurement_command": "ffprobe -v error -select_streams a:0 -show_entries stream=bit_rate -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "video.bitrate_1080_sdr",
+      "layer": "policy",
+      "target": "8 Mbps até 30 fps; 12 Mbps acima de 30 fps; escala por pixels relativos a 1080p",
+      "base_1080p_sdr": {
+        "fps_le_30_bps": 8000000,
+        "fps_gt_30_bps": 12000000
+      },
+      "tolerance_ratio": 0.05,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe video bit_rate, width, height, avg_frame_rate",
+      "fix": "Ajuste o bitrate de vídeo conforme resolução e fps do rule pack e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams v:0 -show_entries stream=bit_rate,width,height,avg_frame_rate -of default=noprint_wrappers=1 \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "video.decode",
+      "layer": "technical",
+      "target": "decodificação completa sem erro",
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffmpeg full decode",
+      "fix": "Reexporte o vídeo e rode a verificação novamente.",
+      "measurement_command": "ffmpeg -nostdin -v error -xerror -i \"ARQUIVO.mp4\" -f null -"
+    },
+    {
+      "id": "audio.loudness",
+      "layer": "policy",
+      "target_lufs": -14,
+      "tolerance_lu": 1,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffmpeg ebur128 integrated loudness",
+      "fix": "Aplique loudnorm com alvo -14 LUFS e rode a verificação novamente.",
+      "measurement_command": "ffmpeg -nostdin -hide_banner -i \"ARQUIVO.mp4\" -map 0:a:0 -af ebur128=peak=true -f null -"
+    },
+    {
+      "id": "audio.true_peak",
+      "layer": "policy",
+      "target_dbtp": -1,
+      "tolerance_dbtp": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffmpeg ebur128 true peak",
+      "fix": "Aplique loudnorm com true peak máximo -1 dBTP e rode a verificação novamente.",
+      "measurement_command": "ffmpeg -nostdin -hide_banner -i \"ARQUIVO.mp4\" -map 0:a:0 -af ebur128=peak=true -f null -"
+    },
+    {
+      "id": "video.black_frames",
+      "layer": "policy",
+      "target": "sem trechos pretos inesperados",
+      "tolerance_s": 0.5,
+      "severity": "review",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffmpeg blackdetect",
+      "fix": "Revise os trechos pretos e remova os quadros acidentais; rode a verificação novamente.",
+      "measurement_command": "ffmpeg -nostdin -hide_banner -i \"ARQUIVO.mp4\" -vf blackdetect=d=0.1:pix_th=0.1 -an -f null -"
+    },
+    {
+      "id": "audio.silence",
+      "layer": "policy",
+      "target": "sem silêncios inesperados maiores que 2 s",
+      "tolerance_s": 2,
+      "severity": "review",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffmpeg silencedetect",
+      "fix": "Revise/corte o silêncio indicado e rode a verificação novamente.",
+      "measurement_command": "ffmpeg -nostdin -hide_banner -i \"ARQUIVO.mp4\" -af silencedetect=n=-50dB:d=0.1 -vn -f null -"
+    },
+    {
+      "id": "av.drift",
+      "layer": "policy",
+      "target": "sincronia áudio/vídeo",
+      "tolerance_s": 0.15,
+      "severity": "error",
+      "gate": true,
+      "source": "encoding",
+      "measure": "ffprobe stream durations",
+      "fix": "Ajuste a sincronização e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -show_entries stream=codec_type,duration,start_time -of json \"ARQUIVO.mp4\""
+    },
+    {
+      "id": "thumbnail.size",
+      "layer": "api",
+      "target_bytes_exclusive": 50000000,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "thumbnail",
+      "measure": "arquivo em bytes",
+      "fix": "Comprima a miniatura para menos de 50 MB e rode a verificação novamente.",
+      "measurement_command": "wc -c < \"MINIATURA.jpg\""
+    },
+    {
+      "id": "thumbnail.project_size",
+      "layer": "policy",
+      "target_bytes_exclusive": 2000000,
+      "tolerance": 0,
+      "severity": "review",
+      "gate": false,
+      "source": "thumbnail_help",
+      "measure": "arquivo em bytes",
+      "fix": "Como meta de otimização deste projeto, comprima a miniatura para menos de 2 MB.",
+      "measurement_command": "wc -c < \"MINIATURA.jpg\""
+    },
+    {
+      "id": "thumbnail.width",
+      "layer": "api",
+      "target_px": 640,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "thumbnail",
+      "measure": "ffprobe/Pillow image width",
+      "fix": "Use miniatura com pelo menos 640 px de largura e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams v:0 -show_entries stream=width -of default=noprint_wrappers=1 \"MINIATURA.jpg\""
+    },
+    {
+      "id": "thumbnail.aspect",
+      "layer": "api",
+      "target": "16:9",
+      "tolerance_ratio": 0.01,
+      "severity": "error",
+      "gate": true,
+      "source": "thumbnail",
+      "measure": "ffprobe/Pillow image dimensions",
+      "fix": "Ajuste a miniatura para 16:9 e rode a verificação novamente.",
+      "measurement_command": "ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 \"MINIATURA.jpg\""
+    },
+    {
+      "id": "metadata.title",
+      "layer": "api",
+      "target_chars_max": 100,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "api_video",
+      "measure": "contagem de caracteres",
+      "fix": "Reduza o título para até 100 caracteres.",
+      "measurement_command": "printf %s \"TITULO\" | wc -m"
+    },
+    {
+      "id": "metadata.description",
+      "layer": "api",
+      "target_chars_max": 5000,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "api_video",
+      "measure": "contagem de caracteres",
+      "fix": "Reduza a descrição para até 5.000 caracteres.",
+      "measurement_command": "printf %s \"DESCRICAO\" | wc -m"
+    },
+    {
+      "id": "metadata.tags",
+      "layer": "api",
+      "target_chars_max": 500,
+      "tolerance": 0,
+      "severity": "error",
+      "gate": true,
+      "source": "api_video",
+      "measure": "soma das tags segundo regra YouTube",
+      "fix": "Reduza as tags para até 500 caracteres no total.",
+      "measurement_command": "printf %s \"TAGS\" | wc -m"
+    },
+    {
+      "id": "rights.human",
+      "layer": "policy",
+      "target": "decisão humana registrada",
+      "tolerance": 0,
+      "severity": "indeterminate",
+      "gate": true,
+      "source": "copyright",
+      "measure": null,
+      "fix": "Registre a origem e a decisão de direitos para este arquivo.",
+      "measurement_command": "Revisão manual dos direitos e registro da evidência na tela."
+    },
+    {
+      "id": "content_id.human",
+      "layer": "policy",
+      "target": "Content ID revisado",
+      "tolerance": 0,
+      "severity": "indeterminate",
+      "gate": true,
+      "source": "content_id",
+      "measure": null,
+      "fix": "Confira Content ID no YouTube Studio e registre a decisão humana.",
+      "measurement_command": "Revisão manual de reivindicações no YouTube Studio e registro da evidência."
+    },
+    {
+      "id": "editorial.human",
+      "layer": "policy",
+      "target": "adequação editorial revisada",
+      "tolerance": 0,
+      "severity": "indeterminate",
+      "gate": true,
+      "source": "editorial",
+      "measure": null,
+      "fix": "Revise adequação editorial e registre a decisão humana.",
+      "measurement_command": "Revisão editorial do vídeo e dos metadados na tela."
+    }
+  ],
+  "api": {
+    "videos_insert_parts": [
+      "snippet",
+      "status"
+    ],
+    "videos_read_parts": [
+      "contentDetails"
+    ],
+    "publish_at_requires_private": true,
+    "publish_at_must_be_future_rfc3339": true,
+    "self_declared_made_for_kids_required": true,
+    "synthetic_disclosure_property": "status.containsSyntheticMedia",
+    "oauth_scopes": [
+      "https://www.googleapis.com/auth/youtube.upload",
+      "https://www.googleapis.com/auth/youtube.force-ssl"
+    ],
+    "quota": {
+      "videos_insert_cost": 1,
+      "videos_insert_default_daily_calls": 100,
+      "thumbnails_set_cost": 50,
+      "videos_update_cost": 50,
+      "other_methods_default_daily_units": 10000,
+      "reset_timezone": "America/Los_Angeles"
+    }
+  }
+}

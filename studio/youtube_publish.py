@@ -1,5 +1,6 @@
 """Tenant-scoped reviewed MP4 publication with persisted resumable sessions."""
-import json,os,re,time,uuid,hashlib,math
+import json,os,re,time,uuid,hashlib,math,tempfile,logging
+from pathlib import Path
 from urllib.parse import urlparse
 from datetime import datetime,timezone,timedelta
 import httpx
@@ -10,6 +11,7 @@ from .core import db,storage,audit
 from .youtube import cipher,configured
 from .channels import profile
 router=APIRouter(prefix='/api/youtube/publications')
+log=logging.getLogger('studio.youtube_publish')
 UPLOAD_SCOPE='https://www.googleapis.com/auth/youtube.upload'
 FIELDS='id,channel_id,export_id,pilot_id,thumbnail_detail,title,description,intent,primary_phrase,keywords,publication_metadata,privacy,made_for_kids,state,bytes_sent,total_bytes,video_id,actual_privacy,detail,created_at,updated_at'
 
@@ -98,6 +100,9 @@ class Publication(BaseModel):
     made_for_kids:bool
     confirm_review:bool=False
     confirm_rights:bool=False
+    rights_evidence:str=Field(default='',max_length=2000)
+    confirm_content_id:bool=False
+    content_id_evidence:str=Field(default='',max_length=2000)
     allow_repeat_visual:bool=False
 
 def signature(c, export_id=None, pilot=None):
@@ -151,6 +156,25 @@ def listing():
         ensure(c);rows=c.execute('SELECT '+FIELDS+' FROM youtube_publications ORDER BY created_at DESC LIMIT 100').fetchall();c.commit()
     return rows
 
+def quota_state(c):
+    from zoneinfo import ZoneInfo
+    from .delivery_qc import rulepack
+    daily=rulepack()['api']['quota']['videos_insert_default_daily_calls']
+    today=datetime.now(ZoneInfo('America/Los_Angeles')).date()
+    # shortcut: counts only this app's upload attempts; use a Cloud quota source if Google exposes external project usage.
+    exists=c.execute("SELECT to_regclass('youtube_publications') AS table_name").fetchone()['table_name']
+    used=0
+    if exists:
+        used=c.execute("""SELECT count(*) n FROM youtube_publications
+          WHERE (created_at AT TIME ZONE 'America/Los_Angeles')::date=%s
+          AND (session_encrypted IS NOT NULL OR video_id IS NOT NULL OR state IN ('uncertain','uploading','interrupted'))""",(today,)).fetchone()['n']
+    return {'remaining':max(0,daily-used),'daily_limit':daily,'used_in_studio':used,
+            'estimated':True,'reset_timezone':'America/Los_Angeles'}
+
+@router.get('/quota')
+def upload_quota():
+    with db() as c:return quota_state(c)
+
 
 @router.get('/pilots/candidates')
 def pilot_candidates(channel_id:uuid.UUID):
@@ -172,7 +196,8 @@ def pilot_candidates(channel_id:uuid.UUID):
 def create(body:Publication):
     if not configured():raise HTTPException(503,'Configure a conexão Google.')
     if body.privacy not in ('public','private','unlisted'):raise HTTPException(422,'Visibilidade inválida.')
-    if not body.confirm_review or not body.confirm_rights:raise HTTPException(422,'Confirme o preview e os direitos antes de publicar.')
+    if not body.confirm_review or not body.confirm_rights or len(body.rights_evidence.strip())<12:raise HTTPException(422,'Revise o preview e registre a origem dos direitos (mínimo 12 caracteres).')
+    if not body.confirm_content_id or len(body.content_id_evidence.strip())<12:raise HTTPException(422,'Confira Content ID no YouTube Studio e registre o resultado (mínimo 12 caracteres).')
     if not body.title.strip() or any(x in body.title+body.description for x in '<>'):raise HTTPException(422,'Título ou descrição inválidos.')
     with db() as c:
         ensure(c);profile(c,body.channel_id)
@@ -198,6 +223,29 @@ def create(body:Publication):
         publication_gate(c,program_id=e['program_id'])
         # Never publish the same video twice: same music is refused, a repeated visual needs explicit consent.
         refuse_duplicates(c,body.channel_id,body.allow_repeat_visual,export_id=body.export_id)
+        review={'rights_confirmed':True,'rights_evidence':body.rights_evidence.strip(),
+                'content_id_confirmed':True,'content_id_evidence':body.content_id_evidence.strip()}
+        body.publication_metadata['delivery_review']=review
+        delivery_row={'object_key':e['object_key'],'export_report':e.get('report') or {},'pilot_report':{},
+                      'pilot_sha256':None,'publication_metadata':body.publication_metadata,
+                      'title':body.title,'description':body.description,'keywords':[]}
+        from .delivery_qc import DeliveryBlocked,require_approved
+        try:
+            delivery=probe_publication_media(delivery_row)
+            delivery=require_approved(delivery,delivery_row['export_report'].get('sha256'))
+        except DeliveryBlocked as blocked:
+            unresolved=[f"{rule['id']}: {rule['fix']} {rule['command']}" for rule in blocked.report['rules'] if rule.get('gate') and rule['status']!='APPROVED']
+            export_report=(e.get('report') or {})|{'delivery_qc':blocked.report}
+            c.execute('UPDATE export_jobs SET report=%s::jsonb,updated_at=now() WHERE id=%s',(json.dumps(export_report),body.export_id));c.commit()
+            raise HTTPException(422,'A verificação de entrega bloqueou o envio. '+' '.join(unresolved[:5])) from None
+        except (RuntimeError,ValueError) as error:
+            raise HTTPException(503 if isinstance(error,RuntimeError) else 422,str(error)) from None
+        except Exception:
+            log.exception('Delivery probe failed for export %s',body.export_id)
+            raise HTTPException(503,'Não consegui acessar ou medir o vídeo final. Verifique a conexão de armazenamento e o FFmpeg no servidor.') from None
+        body.publication_metadata['delivery_qc']=delivery
+        export_report=(e.get('report') or {})|{'delivery_qc':delivery}
+        c.execute('UPDATE export_jobs SET report=%s::jsonb,updated_at=now() WHERE id=%s',(json.dumps(export_report),body.export_id))
         credential=c.execute('SELECT * FROM channel_credentials WHERE channel_id=%s FOR UPDATE',(body.channel_id,)).fetchone()
         if not credential or not upload_allowed(json.loads(cipher().decrypt(credential['token_encrypted'].encode()))):raise HTTPException(409,'Autorize o envio de vídeos no menu Canais antes de publicar.')
         jid=uuid.uuid4()
@@ -212,6 +260,9 @@ class Release(BaseModel):
 class ReadyAuthorization(BaseModel):
     confirm_review:bool=False
     confirm_rights:bool=False
+    rights_evidence:str=Field(default='',max_length=2000)
+    confirm_content_id:bool=False
+    content_id_evidence:str=Field(default='',max_length=2000)
     allow_repeat_visual:bool=False
     privacy:Literal['public','private','unlisted']|None=None
     made_for_kids:bool|None=None
@@ -221,15 +272,71 @@ class ReadyAuthorization(BaseModel):
     primary_phrase:str=Field(min_length=2,max_length=50)
     publication_metadata:dict=Field(default_factory=dict)
 
+class DeliveryReview(BaseModel):
+    confirm_review:bool=False
+    confirm_rights:bool=False
+    rights_evidence:str=Field(default='',max_length=2000)
+    confirm_content_id:bool=False
+    content_id_evidence:str=Field(default='',max_length=2000)
+    title:str=Field(min_length=1,max_length=100)
+    description:str=Field(max_length=5000)
+
+def _delivery_metadata_sha(title,description,tags):
+    value={'title':title,'description':description,'tags':tags}
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
+@router.post('/{jid}/delivery-check')
+def publication_delivery_check(jid:uuid.UUID,body:DeliveryReview):
+    if not body.confirm_review or not body.confirm_rights or len(body.rights_evidence.strip())<12:
+        raise HTTPException(422,'Revise o vídeo e registre a origem dos direitos (mínimo 12 caracteres).')
+    if not body.confirm_content_id or len(body.content_id_evidence.strip())<12:
+        raise HTTPException(422,'Confira Content ID no YouTube Studio e registre o resultado (mínimo 12 caracteres).')
+    with db() as c:
+        ensure(c)
+        row=c.execute('''SELECT p.*,COALESCE(e.object_key,a.video_key) object_key,e.report export_report,a.report pilot_report
+          FROM youtube_publications p LEFT JOIN export_jobs e ON e.id=p.export_id LEFT JOIN ambient_pilots a ON a.id=p.pilot_id
+          WHERE p.id=%s''',(jid,)).fetchone()
+        if not row or row['state']!='ready' or not row.get('pilot_id'):
+            raise HTTPException(409,'Este item não está pronto para a checagem de entrega.')
+        metadata=row.get('publication_metadata') or {}
+        metadata['delivery_review']={'rights_confirmed':True,'rights_evidence':body.rights_evidence.strip(),
+            'content_id_confirmed':True,'content_id_evidence':body.content_id_evidence.strip()}
+        metadata['editorial_review']=editorial_receipt(c,row['channel_id'],body.title.strip(),body.description,body.confirm_review)
+        row['publication_metadata']=metadata;row['title']=body.title.strip();row['description']=body.description
+        c.execute('UPDATE youtube_publications SET publication_metadata=%s::jsonb WHERE id=%s',(json.dumps(metadata),jid));c.commit()
+    try:
+        report=probe_publication_media(row)
+    except RuntimeError as exc:
+        raise HTTPException(503,str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422,str(exc)) from None
+    except Exception:
+        log.exception('Delivery probe failed for publication %s',jid)
+        raise HTTPException(503,'Não consegui acessar ou medir o vídeo final. Verifique a conexão de armazenamento e o FFmpeg no servidor.') from None
+    metadata['delivery_qc']=report
+    with db() as c:
+        c.execute('UPDATE youtube_publications SET publication_metadata=%s::jsonb,updated_at=now() WHERE id=%s AND state=\'ready\'',(json.dumps(metadata),jid));c.commit()
+    return report | {'stale':False}
+
 @router.post('/{jid}/authorize-ready')
 def authorize_ready(jid:uuid.UUID,body:ReadyAuthorization):
-    if not body.confirm_review or not body.confirm_rights:
-        raise HTTPException(422,'Confirme o vídeo e os direitos antes de publicar.')
+    if not body.confirm_review or not body.confirm_rights or len(body.rights_evidence.strip())<12:
+        raise HTTPException(422,'Revise o vídeo e registre a origem dos direitos (mínimo 12 caracteres).')
+    if not body.confirm_content_id or len(body.content_id_evidence.strip())<12:
+        raise HTTPException(422,'Confira Content ID no YouTube Studio e registre o resultado (mínimo 12 caracteres).')
     if not configured():raise HTTPException(503,'Configure a conexão Google.')
     with db() as c:
         ensure(c)
         row=c.execute("SELECT * FROM youtube_publications WHERE id=%s FOR UPDATE",(jid,)).fetchone()
         if not row or row['state']!='ready':raise HTTPException(409,'Este item não está pronto para publicação.')
+        metadata_before=row.get('publication_metadata') or {}
+        prior=metadata_before.get('delivery_qc') or {}
+        review_before=metadata_before.get('delivery_review') or {}
+        if (prior.get('verdict')!='APPROVED' or prior.get('sha256')!=row.get('pilot_sha256')
+                or prior.get('metadata_sha256')!=_delivery_metadata_sha(body.title.strip(),body.description,row.get('keywords') or [])
+                or review_before.get('rights_evidence')!=body.rights_evidence.strip()
+                or review_before.get('content_id_evidence')!=body.content_id_evidence.strip()):
+            raise HTTPException(409,'Rode novamente a verificação de entrega com o texto e as evidências atuais.')
         body.publication_metadata['editorial_review']=editorial_receipt(c,row['channel_id'],body.title,body.description,body.confirm_review)
         pilot=c.execute('SELECT * FROM ambient_pilots WHERE id=%s AND channel_id=%s',(row['pilot_id'],row['channel_id'])).fetchone()
         if not pilot or pilot['status']!='approved' or not ready_pilot(pilot):raise HTTPException(409,'Revise e aprove o vídeo completo antes de publicar.')
@@ -244,7 +351,9 @@ def authorize_ready(jid:uuid.UUID,body:ReadyAuthorization):
         refuse_duplicates(c,row['channel_id'],body.allow_repeat_visual,pilot=pilot)
         cred=c.execute('SELECT * FROM channel_credentials WHERE channel_id=%s',(row['channel_id'],)).fetchone()
         if not cred or not upload_allowed(json.loads(cipher().decrypt(cred['token_encrypted'].encode()))):raise HTTPException(409,'Autorize o envio pelo Google no menu Canais.')
-        metadata=(row.get('publication_metadata') or {})|body.publication_metadata
+        review={'rights_confirmed':True,'rights_evidence':body.rights_evidence.strip(),
+                'content_id_confirmed':True,'content_id_evidence':body.content_id_evidence.strip()}
+        metadata=(row.get('publication_metadata') or {})|body.publication_metadata|{'delivery_review':review}
         c.execute("""UPDATE youtube_publications SET state='queued',youtube_channel_id=%s,title=%s,description=%s,intent=%s,
           privacy=COALESCE(%s,privacy),made_for_kids=COALESCE(%s,made_for_kids),
           primary_phrase=%s,publication_metadata=%s::jsonb,detail='Pacote Growth revisado; publicação aguardando envio',updated_at=now() WHERE id=%s""",
@@ -402,8 +511,51 @@ def access_token(client,row,allowed=None):
     return tokens['access_token']
 
 def progress(jid,**fields):
-    if not fields.keys()<={'state','detail','session_encrypted','bytes_sent','total_bytes','video_id','actual_privacy','thumbnail_detail'}:raise ValueError('Unexpected publication field')
-    with db() as c:c.execute('UPDATE youtube_publications SET '+','.join(k+'=%s' for k in fields)+',updated_at=now() WHERE id=%s',tuple(fields.values())+(jid,));c.commit()
+    if not fields.keys()<={'state','detail','session_encrypted','bytes_sent','total_bytes','video_id','actual_privacy','thumbnail_detail','publication_metadata'}:raise ValueError('Unexpected publication field')
+    assignments=','.join(k+'=%s::jsonb' if k=='publication_metadata' else k+'=%s' for k in fields)
+    with db() as c:c.execute('UPDATE youtube_publications SET '+assignments+',updated_at=now() WHERE id=%s',tuple(fields.values())+(jid,));c.commit()
+
+
+def delivery_decisions(metadata):
+    receipt=(metadata or {}).get('delivery_review') or {}
+    editorial=(metadata or {}).get('editorial_review') or {}
+    return {
+        'rights.human':{'decision':'approved','evidence':receipt.get('rights_evidence','')} if receipt.get('rights_confirmed') else {},
+        'content_id.human':{'decision':'approved','evidence':receipt.get('content_id_evidence','')} if receipt.get('content_id_confirmed') else {},
+        'editorial.human':{'decision':'approved','evidence':'Revisão editorial confirmada pelo operador.'} if editorial.get('human_reviewed') else {},
+    }
+
+
+def probe_publication_media(row, decisions=None):
+    from .delivery_qc import check,require_approved
+    expected=row.get('pilot_sha256') or (row.get('export_report') or {}).get('sha256')
+    with tempfile.TemporaryDirectory(prefix='lofi-delivery-') as folder:
+        path=Path(folder)/'delivery.mp4'
+        obj=storage().get_object(Bucket=os.environ['S3_BUCKET'],Key=row['object_key'])
+        try:
+            with path.open('wb') as media:
+                for chunk in obj['Body'].iter_chunks(1024*1024):media.write(chunk)
+        finally:obj['Body'].close()
+        thumbnail_key=((row.get('pilot_report') or {}).get('delivery_assets') or {}).get('thumbnail1')
+        thumbnail_path=None
+        if thumbnail_key:
+            thumb=storage().get_object(Bucket=os.environ['S3_BUCKET'],Key=thumbnail_key)
+            thumbnail_path=Path(folder)/'thumbnail'
+            try:
+                with thumbnail_path.open('wb') as image:
+                    for chunk in thumb['Body'].iter_chunks(1024*1024):image.write(chunk)
+            finally:thumb['Body'].close()
+        report=check(path,'long',row.get('title',''),row.get('description',''),row.get('keywords') or [],
+                     decisions if decisions is not None else delivery_decisions(row.get('publication_metadata')),
+                     thumbnail_path=thumbnail_path,require_thumbnail=bool(thumbnail_key))
+    if not expected or expected!=report.get('sha256'):
+        report['verdict']='INDETERMINATE'
+        report['rules'].append({'id':'artifact.hash','layer':'technical','severity':'error','gate':True,
+            'source':'https://developers.google.com/youtube/data/reference/rest/v3/videos','measured':report['sha256'],
+            'target':'hash do arquivo associado à produção','tolerance':0,'distance':None,'status':'INDETERMINATE',
+            'why':'A produção não tem SHA-256 esperado para comparar.' if not expected else 'O arquivo medido não corresponde ao SHA-256 da produção.','fix':'Valide novamente a saída no fluxo de produção.',
+            'command':'ffprobe -v error -show_format -show_streams "ARQUIVO.mp4"','measurement':'hash do arquivo'})
+    return report
 
 def accepted_offset(response,total):
     value=response.headers.get('Range','')
@@ -515,6 +667,20 @@ def run_one():
             validate_publication_editorial(row)
             total=storage().head_object(Bucket=os.environ['S3_BUCKET'],Key=row['object_key'])['ContentLength'];row['total_bytes']=total;progress(row['id'],total_bytes=total)
             if row.get('pilot_id'):verify_pilot_media(row)
+            from .delivery_qc import DeliveryBlocked
+            try:
+                delivery=probe_publication_media(row)
+                from .delivery_qc import require_approved
+                expected=row.get('pilot_sha256') or (row.get('export_report') or {}).get('sha256')
+                delivery=require_approved(delivery,expected)
+            except DeliveryBlocked as blocked:
+                metadata=(row.get('publication_metadata') or {})|{'delivery_qc':blocked.report}
+                row['publication_metadata']=metadata
+                progress(row['id'],publication_metadata=json.dumps(metadata))
+                raise
+            metadata=(row.get('publication_metadata') or {})|{'delivery_qc':delivery}
+            row['publication_metadata']=metadata
+            progress(row['id'],publication_metadata=json.dumps(metadata))
             with httpx.Client(timeout=120,follow_redirects=False) as client:
                 headers={'Authorization':'Bearer '+access_token(client,row)}
                 if row['session_encrypted']:
@@ -552,8 +718,15 @@ def run_one():
                     if next_offset<=offset or next_offset>end+1:raise ValueError('Invalid progress')
                     offset=next_offset;progress(row['id'],bytes_sent=offset)
                 raise ValueError('Unconfirmed finalization')
-        except Exception:
-            progress(row['id'],state='uncertain' if starting else 'interrupted' if row['session_encrypted'] else 'failed',detail='Envio interrompido. Retome a sessão existente quando disponível; não crie outro envio. Confira autorização, cota e restrições no Google.')
+        except Exception as error:
+            from .delivery_qc import DeliveryBlocked
+            if isinstance(error,DeliveryBlocked):
+                states={item['status'] for item in error.report['rules'] if item.get('gate')}
+                detail=('Verificação de entrega reprovou o arquivo. Abra os detalhes, corrija as pendências e envie uma nova versão.'
+                        if 'REJECTED' in states else 'Verificação de entrega inconclusiva. Registre a revisão humana ou conclua a medição antes de enviar.')
+                progress(row['id'],state='failed',detail=detail)
+            else:
+                progress(row['id'],state='uncertain' if starting else 'interrupted' if row['session_encrypted'] else 'failed',detail='Envio interrompido. Retome a sessão existente quando disponível; não crie outro envio. Confira autorização, cota e restrições no Google.')
         return True
 
 def deployment_ready():
