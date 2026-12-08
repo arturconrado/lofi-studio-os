@@ -107,7 +107,8 @@ class LocalJobs:
         for job in self.jobs():
             if job["status"] in ACTIVE:
                 self.update(job, status="INTERRUPTED",
-                            detail="O estúdio foi encerrado. Os arquivos concluídos foram preservados.")
+                            detail="O estúdio foi encerrado. Os arquivos concluídos foram preservados.",
+                            request_pending=False)
         self.thread = threading.Thread(target=self.work, name="local-media-worker", daemon=True)
         self.thread.start()
 
@@ -286,7 +287,7 @@ class LocalJobs:
             self.update(job, status="COMPLETED", detail="Pronto. Ouça ou assista aos arquivos abaixo.")
             save_json(folder / "producao.json", job)
         except InterruptedError as exc:
-            self.update(job, status="CANCELLED", detail=str(exc))
+            self.update(job, status="CANCELLED", detail=str(exc), request_pending=False)
         except Exception as exc:
             # Never include provider headers, credentials or request bodies in logs.
             detail = str(exc) if isinstance(exc, (ValueError, RuntimeError, TimeoutError)) else (
@@ -294,7 +295,7 @@ class LocalJobs:
             if isinstance(exc, provider.PartialGenerationError):
                 (folder / "geracao-parcial.mp3").write_bytes(exc.buf)
                 detail = "OpenRouter interrompeu a resposta. O áudio parcial foi preservado. Confira o consumo antes de iniciar outra geração."
-            self.update(job, status="FAILED", detail=detail)
+            self.update(job, status="FAILED", detail=detail, request_pending=False)
             log.error("Produção %s falhou (%s)", job["id"], type(exc).__name__)
             with log_path.open("a") as stream:
                 stream.write(type(exc).__name__ + ": " + detail + "\n")
