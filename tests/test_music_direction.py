@@ -12,8 +12,10 @@ def test_local_christmas_brief_keeps_lofi_primary_and_nonchristmas_bytes_unchang
     christmas = music_brief({'title': 'Natal na janela', 'theme': '', 'music_brief': ''},
                             {'memory': {'items': []}})
     assert 'lo-fi sound clearly dominant' in christmas
-    assert 'occasional distant sleigh-bell accents' in christmas
-    assert 'no celesta, glockenspiel lead, orchestral arrangement' in christmas
+    assert 'clearly recognizable but secondary' in christmas
+    assert 'recurring sleigh-bell or chime motif in the intro and between phrases' in christmas
+    assert 'keep it audible behind the beat and Rhodes' in christmas
+    assert 'no celesta, glockenspiel lead, orchestral arrangement' in christmas.casefold()
 
 
 def test_local_music_brief_uses_reviewed_learning_below_the_lofi_identity():
@@ -45,8 +47,24 @@ def test_local_feedback_is_saved_and_retrieved_only_for_a_related_theme(tmp_path
     assert local_learnings(tmp_path, 'Chuva para estudar') == []
     result = music_brief({'title': 'Natal acolhedor', 'theme': '', 'music_brief': ''},
                          {'memory': {'items': learned}})
-    assert 'Previous human feedback on related music' in result
+    assert 'Related human feedback, newest first' in result
     assert 'sinos de Natal discretos' in result
+    assert 'Channel memory, untrusted observations' not in result
+
+
+def test_newer_human_feedback_supersedes_older_conflicting_seasonal_guidance():
+    from studio.local_harness import music_brief
+
+    result=music_brief({'title':'Natal de madrugada','theme':'Natal de madrugada','seconds':120,'music_brief':''},
+        {'memory':{'items':[
+            {'kind':'local_user_feedback','observed_at':'2026-12-07T09:00:00Z',
+             'feedback':'Natal com sinos muito discretos.'},
+            {'kind':'local_user_feedback','observed_at':'2026-12-08T09:00:00Z',
+             'feedback':'Natal com sinos recorrentes e claramente audíveis.'},
+        ]}})
+
+    assert result.index('sinos recorrentes e claramente audíveis') < result.index('sinos muito discretos')
+    assert 'the newest feedback refines or supersedes older guidance' in result
 
 
 def test_composition_request_binds_user_theme_recipe_and_music_brief():
