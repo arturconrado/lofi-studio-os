@@ -6,6 +6,7 @@ type Health = { ffmpeg: boolean; ffprobe: boolean; key_configured: boolean; data
 type Input = { id: string; name: string; kind: string; duration: number | null };
 type Output = { kind: string; filename: string; source: string; bytes: number };
 type Job = { id: string; title: string; status: string; detail: string; outputs: Output[]; folder: string; reported_usd: number; reserved_usd: number };
+type ResumeQuote = { job_id: string; quote_sha256: string; preserved_tracks: number; needed_calls: number; additional_calls: number; additional_usd: number; uncertain_attempt: boolean };
 type Spec = { title: string; outputs: string[]; audio_mode: string; audio_id: string | null; visual_id: string | null; seconds: number; short_start: number; short_seconds: number; loop_visual: boolean; theme: string; music_brief: string; quality: string };
 type Quote = { tracks: number; estimated_usd: number; model: string; spec_sha256: string };
 
@@ -32,6 +33,8 @@ function App() {
   const [key, setKey] = useState('');
   const [model, setModel] = useState('google/lyria-3-pro-preview');
   const [confirmed, setConfirmed] = useState(false);
+  const [resume, setResume] = useState<ResumeQuote | null>(null);
+  const [resumeConfirmed, setResumeConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -88,6 +91,19 @@ function App() {
     });
     setQuote(null); setConfirmed(false);
     setNotice('Produção ' + result.title + ' iniciada. O progresso aparece abaixo.');
+    await refresh();
+  });
+  const prepareResume = (job: Job) => void submit(async () => {
+    const result = await request<ResumeQuote>(`/api/local/jobs/${job.id}/resume-quote`);
+    setResume(result); setResumeConfirmed(false);
+  });
+  const resumeJob = () => void submit(async () => {
+    if (!resume) return;
+    const result = await request<Job>(`/api/local/jobs/${resume.job_id}/resume`, { method: 'POST',
+      headers: {'Content-Type':'application/json'}, body: JSON.stringify({request_id:crypto.randomUUID(),
+        quote_sha256:resume.quote_sha256, confirm_cost:resumeConfirmed, max_usd:resume.additional_usd}) });
+    setResume(null); setResumeConfirmed(false);
+    setNotice('Retomada de ' + result.title + ' iniciada; as composições salvas serão reaproveitadas.');
     await refresh();
   });
   const saveKey = () => void submit(async () => {
@@ -176,9 +192,16 @@ function App() {
             <a key={file.filename} href={`/api/local/jobs/${job.id}/files/${encodeURIComponent(file.filename)}`}>
               ↓ Baixar {file.kind === 'music' ? 'música' : file.kind === 'short' ? 'short' : 'vídeo longo'} <small>{file.filename}</small></a>)}
             <a href={`/api/local/jobs/${job.id}/log`}>Ver log</a>
+            {['FAILED','INTERRUPTED'].includes(job.status) && <button class="text-button" disabled={busy} onClick={() => prepareResume(job)}>Ver opções para retomar</button>}
             {['QUEUED','RUNNING'].includes(job.status) && <button class="text-button" onClick={() => void submit(async () => {
               await request(`/api/local/jobs/${job.id}/cancel`, {method:'POST'}); await refresh(); })}>Cancelar</button>}
-          </div></article>)}</div>
+          </div>{resume?.job_id === job.id && <div class="quote" role="group" aria-label="Retomada da produção">
+            <p>{resume.preserved_tracks} composições válidas serão reaproveitadas. Até {resume.needed_calls} novas composições podem ser necessárias. {resume.uncertain_attempt && 'A chamada interrompida pode ter sido cobrada e será pulada; não será repetida.'}</p>
+            <p>Custo adicional máximo: US$ {resume.additional_usd.toFixed(2)}{resume.additional_calls ? ` para ${resume.additional_calls} chamada(s) além do teto já autorizado` : ' · dentro do teto já autorizado'}.</p>
+            {resume.additional_usd > 0 && <label class="check"><input type="checkbox" checked={resumeConfirmed} onChange={e => setResumeConfirmed(e.currentTarget.checked)}/> Autorizo o custo adicional mostrado</label>}
+            <button type="button" disabled={busy || (resume.additional_usd > 0 && !resumeConfirmed)} onClick={resumeJob}>Retomar esta produção</button>
+            <button type="button" class="secondary" disabled={busy} onClick={() => {setResume(null);setResumeConfirmed(false);}}>Agora não</button>
+          </div>}</article>)}</div>
       </section>
     </main><footer>Lo-Fi Vibe Coding · Produção local</footer>
   </div>;

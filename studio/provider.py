@@ -1,10 +1,38 @@
 """Explicit musical allowlist, bounded streaming, no fallback or retry."""
-import base64, json, time
+import base64, json, re, time
 from decimal import Decimal
 import httpx
 from . import runtime
 
 MAX_AUDIO=30*1024*1024
+
+def _safe_detail(value):
+    if not isinstance(value, str):return ''
+    value=re.sub(r'(?i)\bBearer\s+\S+', 'Bearer [redigido]', value)
+    value=re.sub(r'(?i)\bsk-(?:or-v1-)?[A-Za-z0-9_-]{16,}', '[segredo redigido]', value)
+    value=re.sub(r'(?i)api[_ -]?key\s*[:=]\s*\S+', 'api key [redigida]', value)
+    return ' '.join(value.split())[:300]
+
+def _http_error(response):
+    parts=[f'OpenRouter HTTP {response.status_code}']
+    try:
+        error=response.json().get('error', {})
+    except (ValueError, AttributeError):
+        error={}
+    if isinstance(error, str):
+        message=_safe_detail(error)
+        if message:parts.append(message)
+    elif isinstance(error, dict):
+        metadata=error.get('metadata') if isinstance(error.get('metadata'), dict) else {}
+        provider_name=_safe_detail(metadata.get('provider_name'))
+        code=error.get('code') or metadata.get('provider_error_code')
+        message=_safe_detail(error.get('message'))
+        if provider_name:parts.append(f'provedor {provider_name}')
+        if isinstance(code, (str, int)):parts.append(f'código {str(code)[:40]}')
+        if message:parts.append(message)
+    request_id=_safe_detail(response.headers.get('x-openrouter-request-id') or response.headers.get('x-request-id'))
+    if request_id and re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', request_id):parts.append(f'request ID {request_id}')
+    raise RuntimeError('; '.join(parts)+'. Sem nova tentativa automática.')
 
 def decode_chunk(value):
     if not isinstance(value,str):raise ValueError('Áudio base64 ausente')
@@ -56,7 +84,7 @@ def generate(prompt,model):
     with httpx.Client(timeout=httpx.Timeout(180,connect=15)) as client:
         with client.stream('POST','https://openrouter.ai/api/v1/chat/completions',
             headers={'Authorization':f'Bearer {token}','Content-Type':'application/json','X-Title':'Lo-Fi Vibe Coding Studio'},json=payload) as response:
-            if response.status_code!=200:raise RuntimeError(f'OpenRouter HTTP {response.status_code}; sem nova tentativa automática')
+            if response.status_code!=200:_http_error(response)
             return collect_stream(response.iter_lines())
 
 
@@ -74,5 +102,5 @@ def generate_with_key(prompt, model, token):
                 headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json',
                          'X-Title': 'Lo-Fi Vibe Coding Studio'}, json=payload) as response:
             if response.status_code != 200:
-                raise RuntimeError(f'OpenRouter HTTP {response.status_code}. Confira a chave, o saldo e a conexão.')
+                _http_error(response)
             return collect_stream(response.iter_lines())
