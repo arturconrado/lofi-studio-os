@@ -104,6 +104,13 @@ class Create(JobSpec):
     max_usd: float = Field(default=0, ge=0, le=1000)
 
 
+class ResumeLocal(BaseModel):
+    request_id: uuid.UUID
+    quote_sha256: str = Field(min_length=64, max_length=64)
+    confirm_cost: bool = False
+    max_usd: float = Field(default=0, ge=0, le=1000)
+
+
 @app.get('/')
 def home():
     return RedirectResponse('/local/local.html')
@@ -221,6 +228,27 @@ def cancel(job_id: uuid.UUID):
         return jobs.cancel(job_id)
     except FileNotFoundError as exc:
         raise HTTPException(404, 'Produção não encontrada.') from exc
+
+
+@app.get('/api/local/jobs/{job_id}/resume-quote')
+def resume_quote(job_id: uuid.UUID):
+    try:
+        return jobs.resume_quote(job_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Produção não encontrada.') from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post('/api/local/jobs/{job_id}/resume')
+def resume(job_id: uuid.UUID, body: ResumeLocal):
+    try:
+        return jobs.resume(job_id, body.request_id, body.confirm_cost,
+                           body.quote_sha256, body.max_usd)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'Produção não encontrada.') from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get('/api/local/jobs/{job_id}/files/{filename}')

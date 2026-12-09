@@ -1,6 +1,7 @@
 """Local file workflow. One durable queue, one worker, existing media engines."""
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -105,10 +106,16 @@ class LocalJobs:
 
     def start(self):
         for job in self.jobs():
-            if job["status"] in ACTIVE:
-                self.update(job, status="INTERRUPTED",
-                            detail="O estúdio foi encerrado. Os arquivos concluídos foram preservados.",
-                            request_pending=False)
+            if job["status"] in ACTIVE or job.get("request_pending"):
+                values = {"request_pending": False}
+                if job["status"] in ACTIVE:
+                    values.update(status="INTERRUPTED",
+                                  detail="O estúdio foi encerrado. As composições concluídas foram preservadas.")
+                if job.get("request_pending") and job.get("current_generation"):
+                    failed = job["current_generation"] | {"uncertain_cost": True}
+                    values["failed_generation"] = failed
+                    values["failed_generations"] = [*job.get("failed_generations", []), failed]
+                self.update(job, **values)
         self.thread = threading.Thread(target=self.work, name="local-media-worker", daemon=True)
         self.thread.start()
 
@@ -198,9 +205,92 @@ class LocalJobs:
                    "folder": folder, "status": "QUEUED", "detail": "Produção na fila.",
                    "created_at": time.time(), "outputs": [], "generations": [],
                    "reserved_usd": quote["estimated_usd"], "reported_usd": 0,
-                   "request_pending": False}
+                   "authorized_attempts": quote["tracks"], "request_pending": False,
+                   "resume_request_ids": []}
             (self.root / "outputs" / folder).mkdir()
             self.update(job)
+            self.wake.set()
+            return job
+
+    def resume_quote(self, job_id):
+        job = self.get(job_id)
+        if job["status"] not in ("FAILED", "INTERRUPTED"):
+            raise ValueError("Esta produção não está disponível para retomada segura.")
+        if job["spec"]["audio_mode"] == "upload":
+            source_id = job["spec"].get("audio_id") or job["spec"].get("visual_id")
+            self.input(source_id)
+            snapshot = {"job_id": job["id"], "source_id": source_id, "additional_calls": 0,
+                        "additional_usd": 0, "authorized_attempts": job.get("authorized_attempts", 0)}
+            return snapshot | {"quote_sha256": digest(snapshot), "preserved_tracks": 0,
+                               "needed_calls": 0, "uncertain_attempt": False, "attempts": []}
+        folder = self.root / "outputs" / job["folder"]
+        generations = sorted(job.get("generations", []), key=lambda item: item["sequence"])
+        usable = []
+        for item in generations:
+            filename = item.get("filename", "")
+            path = folder / filename
+            if not filename or Path(filename).name != filename or not path.is_file() or file_hash(path) != item.get("sha256"):
+                raise ValueError("Uma composição salva está ausente ou foi alterada. A retomada está bloqueada para evitar nova cobrança.")
+            quality_path = folder / f"qualidade-{item['sequence']:02}.json"
+            if quality_path.is_file() and read_json(quality_path).get("status") == "REJECT":
+                continue
+            master_path = folder / f"master-{item['sequence']:02}.flac"
+            if (master_path.is_file() and item.get("master_sha256") and
+                    file_hash(master_path) != item["master_sha256"]):
+                raise ValueError("Uma composição masterizada foi alterada. A retomada está bloqueada para evitar perda de qualidade.")
+            source = master_path if master_path.is_file() else path
+            duration, _ = measure(source, "audio")
+            usable.append({"sequence": item["sequence"], "sha256": file_hash(path),
+                           "master_sha256": file_hash(master_path) if master_path.is_file() else None,
+                           "seconds": duration})
+        target = job["spec"]["seconds"]
+        fade = 1.5
+        completed_coverage = coverage(sum(item["seconds"] for item in usable), len(usable), fade)
+        mixed = folder / "trilha-mixada.mp3"
+        receipt_path = folder / "mixagem.json"
+        if mixed.is_file() and receipt_path.is_file():
+            if read_json(receipt_path).get("sha256") != file_hash(mixed):
+                raise ValueError("A trilha mixada foi alterada. Confira os arquivos antes de retomar.")
+            completed_coverage = target
+        remaining = max(0, target - completed_coverage)
+        typical = runtime.MODELS[job["quote"]["model"]]["seconds"] or 120
+        needed_calls = max(1, math.ceil((remaining - fade) / (typical - fade))) if remaining else 0
+        failures = job.get("failed_generations") or ([job["failed_generation"]] if job.get("failed_generation") else [])
+        failed = failures[-1] if failures else {}
+        attempts = {item["sequence"] for item in generations}
+        attempts.update(item["sequence"] for item in failures if item.get("sequence"))
+        authorized_attempts = job.get("authorized_attempts", job["quote"]["tracks"])
+        already_authorized = max(0, authorized_attempts - len(attempts))
+        additional_calls = max(0, needed_calls - already_authorized)
+        unit_price = (float(job["quote"]["estimated_usd"]) / job["quote"]["tracks"]
+                      if job["quote"]["tracks"] else 0)
+        additional_usd = round(additional_calls * unit_price, 4)
+        snapshot = {"job_id": job["id"], "completed": usable, "failed": failed,
+                    "attempts": sorted(attempts), "failures": failures, "needed_calls": needed_calls,
+                    "additional_calls": additional_calls, "additional_usd": additional_usd,
+                    "authorized_attempts": authorized_attempts}
+        return snapshot | {"quote_sha256": digest(snapshot), "preserved_tracks": len(usable),
+                           "uncertain_attempt": bool(failed.get("uncertain_cost"))}
+
+    def resume(self, job_id, request_id, confirmed, quote_sha, max_usd):
+        with self.lock:
+            job = self.get(job_id)
+            request_id = str(uuid.UUID(str(request_id)))
+            if request_id in job.get("resume_request_ids", []):
+                return job
+            quote = self.resume_quote(job_id)
+            if quote["quote_sha256"] != quote_sha or max_usd != quote["additional_usd"]:
+                raise ValueError("A cotação de retomada mudou. Revise o teto atualizado antes de continuar.")
+            if quote["additional_usd"] and not confirmed:
+                raise ValueError("Confirme o custo adicional antes de retomar.")
+            if any(item["status"] in ACTIVE for item in self.jobs()):
+                raise ValueError("Já há uma produção em andamento. Aguarde antes de retomar outra.")
+            authorized = max(quote["authorized_attempts"],
+                             max(quote["attempts"], default=0) + quote["needed_calls"])
+            job["resume_request_ids"] = [*job.get("resume_request_ids", []), request_id]
+            self.update(job, status="QUEUED", detail="Retomada autorizada. As composições salvas serão reaproveitadas.",
+                        authorized_attempts=authorized,
+                        reserved_usd=round(job.get("reserved_usd", 0) + quote["additional_usd"], 4))
             self.wake.set()
             return job
 
@@ -287,7 +377,12 @@ class LocalJobs:
             self.update(job, status="COMPLETED", detail="Pronto. Ouça ou assista aos arquivos abaixo.")
             save_json(folder / "producao.json", job)
         except InterruptedError as exc:
-            self.update(job, status="CANCELLED", detail=str(exc), request_pending=False)
+            failed = job.get("failed_generation")
+            if job.get("request_pending") and job.get("current_generation"):
+                failed = job["current_generation"] | {"uncertain_cost": True}
+                job["failed_generations"] = [*job.get("failed_generations", []), failed]
+            self.update(job, status="CANCELLED", detail=str(exc), request_pending=False,
+                        failed_generation=failed)
         except Exception as exc:
             # Never include provider headers, credentials or request bodies in logs.
             detail = str(exc) if isinstance(exc, (ValueError, RuntimeError, TimeoutError)) else (
@@ -295,7 +390,18 @@ class LocalJobs:
             if isinstance(exc, provider.PartialGenerationError):
                 (folder / "geracao-parcial.mp3").write_bytes(exc.buf)
                 detail = "OpenRouter interrompeu a resposta. O áudio parcial foi preservado. Confira o consumo antes de iniciar outra geração."
-            self.update(job, status="FAILED", detail=detail, request_pending=False)
+            failed = job.get("failed_generation")
+            if job.get("request_pending") and job.get("current_generation"):
+                failed = job["current_generation"] | {"uncertain_cost": True}
+                if isinstance(exc, provider.PartialGenerationError):
+                    partial_path = folder / "geracao-parcial.mp3"
+                    failed |= {"reported_usd": str(exc.cost) if exc.cost is not None else None,
+                               "generation_id": exc.generation_id,
+                               "partial_filename": partial_path.name,
+                               "partial_sha256": file_hash(partial_path) if partial_path.is_file() else None}
+                job["failed_generations"] = [*job.get("failed_generations", []), failed]
+            self.update(job, status="FAILED", detail=detail, request_pending=False,
+                        failed_generation=failed)
             log.error("Produção %s falhou (%s)", job["id"], type(exc).__name__)
             with log_path.open("a") as stream:
                 stream.write(type(exc).__name__ + ": " + detail + "\n")
@@ -305,6 +411,8 @@ class LocalJobs:
             save_json(folder / "producao.json", job)
 
     def add_output(self, job, path, kind, source):
+        if any(item["filename"] == path.name for item in job["outputs"]):
+            return
         result = {"kind": kind, "filename": path.name, "source": source,
                   "sha256": file_hash(path), "bytes": path.stat().st_size}
         self.update(job, outputs=[*job["outputs"], result])
@@ -314,9 +422,45 @@ class LocalJobs:
         spec = job["spec"]
         plan = {"title": spec["title"], "theme": spec["theme"], "music_brief": spec["music_brief"],
                 "recipe": {"music": {"style_id": "custom"}}}
+        output = folder / "trilha-mixada.mp3"
+        receipt_path = folder / "mixagem.json"
+        if output.is_file() and receipt_path.is_file():
+            if read_json(receipt_path).get("sha256") == file_hash(output):
+                return output
+            raise ValueError("A trilha mixada foi alterada. Nenhuma nova chamada foi enviada.")
         files = []
         durations = []
-        for sequence in range(1, job["quote"]["tracks"] + 1):
+        from .quality_gate import analyze, master
+        for entry in sorted(job.get("generations", []), key=lambda item: item["sequence"]):
+            raw_path = folder / entry["filename"]
+            if not raw_path.is_file() or file_hash(raw_path) != entry.get("sha256"):
+                raise ValueError("Uma composição salva está ausente ou foi alterada. Nenhuma nova chamada foi enviada.")
+            quality_path = folder / f"qualidade-{entry['sequence']:02}.json"
+            before = read_json(quality_path) if quality_path.is_file() else analyze(
+                raw_path.read_bytes(), model=job["quote"]["model"])
+            if before["status"] == "REJECT":
+                continue
+            if not quality_path.is_file():
+                save_json(quality_path, before)
+            path = folder / f"master-{entry['sequence']:02}.flac"
+            if not path.is_file():
+                mastered, report = master(raw_path.read_bytes(), before)
+                path.write_bytes(mastered)
+                save_json(folder / f"master-{entry['sequence']:02}.json", report)
+            duration, _ = measure(path, "audio")
+            files.append(path)
+            durations.append(duration)
+            entry.update(master_filename=path.name, master_sha256=file_hash(path), seconds=duration)
+            self.update(job, generations=job["generations"])
+            if coverage(sum(durations), len(files), 1.5) >= spec["seconds"]:
+                break
+        attempts = [item["sequence"] for item in job.get("generations", [])]
+        attempts.extend(item["sequence"] for item in job.get("failed_generations", []) if item.get("sequence"))
+        if not job.get("failed_generations") and job.get("failed_generation", {}).get("sequence"):
+            attempts.append(job["failed_generation"]["sequence"])
+        sequence = max(attempts, default=0) + 1
+        attempt_limit = job.get("authorized_attempts", job["quote"]["tracks"])
+        while coverage(sum(durations), len(files), 1.5) < spec["seconds"] and sequence <= attempt_limit:
             stage(f"Gerando composição {sequence} de até {job['quote']['tracks']}.")
             request = composition_request(plan, sequence)
             prompt_path = folder / f"pedido-musical-{sequence:02}.txt"
@@ -334,7 +478,6 @@ class LocalJobs:
                         reported_usd=job["reported_usd"] + float(cost or 0))
             if cancelled():
                 raise InterruptedError("Produção cancelada. A composição recebida foi preservada.")
-            from .quality_gate import analyze, master
             before = analyze(raw, model=job["quote"]["model"])
             save_json(folder / f"qualidade-{sequence:02}.json", before)
             if before["status"] == "REJECT":
@@ -346,12 +489,14 @@ class LocalJobs:
             duration, _ = measure(path, "audio")
             files.append(path)
             durations.append(duration)
+            entry.update(master_filename=path.name, master_sha256=file_hash(path), seconds=duration)
+            self.update(job, generations=job["generations"])
             if coverage(sum(durations), len(files), 1.5) >= spec["seconds"]:
                 break
+            sequence += 1
         if coverage(sum(durations), len(files), 1.5) < spec["seconds"]:
             raise ValueError("O provedor entregou menos áudio que a duração solicitada. As composições estão na pasta da produção. Use-as como entrada e reduza a duração.")
         stage("Montando a trilha com as composições geradas.")
-        output = folder / "trilha-mixada.mp3"
         receipt = mix(files, output, 1.5, spec["seconds"])
         save_json(folder / "mixagem.json", receipt)
         return output
