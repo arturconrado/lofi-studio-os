@@ -18,7 +18,7 @@ from pydantic import Field, field_validator
 from PIL import Image
 from .core import db, storage, audit, ensure_once
 from .channels import profile
-from .visual_workshop import Draft, Strict, digest, clips, get_clip, signature, status, assemble, compatible_image, visual_context, base_cut_frame, seam_binding, variant_plan, occurrence_clip, _status, validate_continuations, plan_editorial_insertions
+from .visual_workshop import Clip, Insertion, Draft, Strict, digest, clips, get_clip, signature, status, assemble, compatible_image, visual_context, base_cut_frame, seam_binding, variant_plan, occurrence_clip, _status, validate_continuations, plan_editorial_insertions
 from .workshop_shorts import ShortSpec
 from .permissions import require_spend_permission
 from .audiovisual_director import channel_reviews
@@ -1840,6 +1840,62 @@ class EditorialPlanRequest(Strict):
     revision: int = Field(ge=1)
 
 
+class IntakeRequest(Strict):
+    request_id: uuid.UUID
+    revision: int = Field(ge=1)
+    brief: str = Field(min_length=3, max_length=800)
+    confirm_cost: bool = False
+
+    @field_validator('brief')
+    @classmethod
+    def nonblank_brief(cls, value):
+        value = value.strip()
+        if len(value) < 3:
+            raise ValueError('Descreva a ideia em pelo menos três caracteres.')
+        return value
+
+
+class IntakeInsertion(Strict):
+    name: str = Field(min_length=1, max_length=100)
+    motion: str = Field(min_length=1, max_length=2000)
+    minute: float = Field(ge=0, le=1440)
+
+
+class IntakeProposal(Strict):
+    theme: str = Field(min_length=3, max_length=1000)
+    scene: str = Field(min_length=1, max_length=3000)
+    scene_motion: str = Field(min_length=1, max_length=2000)
+    base_motion: str = Field(min_length=1, max_length=3000)
+    insertions: list[IntakeInsertion] = Field(min_length=8, max_length=8)
+    rationale: str = Field(min_length=1, max_length=1200)
+
+
+def validate_intake_proposal(raw, draft):
+    """Keep the AI proposal inside the existing scene and insertion contract."""
+    proposal = IntakeProposal.model_validate(raw)
+    if any(clip.image_id or clip.video_id for clip in [draft.base, *draft.clips]):
+        raise ValueError('Este projeto já tem mídia gerada; crie um projeto novo para aplicar outra direção sem perder materiais.')
+    if sorted(item.minute for item in proposal.insertions) != [item.minute for item in proposal.insertions]:
+        raise ValueError('As inserções propostas precisam estar em ordem cronológica.')
+    if len({item.name.casefold() for item in proposal.insertions}) != 8:
+        raise ValueError('Cada inserção precisa ter um nome diferente.')
+    proposed = draft.model_copy(deep=True)
+    proposed.theme = proposal.theme
+    proposed.scene = proposal.scene
+    proposed.scene_motion = proposal.scene_motion
+    proposed.base.motion = proposal.base_motion
+    proposed.clips = []
+    proposed.insertions = []
+    for item in proposal.insertions:
+        clip = Clip(name=item.name, motion=item.motion, seconds=8)
+        proposed.clips.append(clip)
+        proposed.insertions.append(Insertion(clip_id=clip.id, minute=item.minute))
+    Draft.model_validate(proposed.model_dump())
+    if any(right.minute - left.minute < 2 for left, right in zip(proposal.insertions, proposal.insertions[1:])):
+        raise ValueError('As inserções propostas precisam estar separadas por pelo menos dois minutos.')
+    return proposal.model_dump(mode='json')
+
+
 @router.post('/projects/{pid}/clips/{cid}/split-plan')
 def plan_split(pid: uuid.UUID, cid: uuid.UUID, body: SplitRequest):
     from .visual_workshop import split_proposal
@@ -1878,6 +1934,97 @@ def plan_editorial(pid: uuid.UUID, body: EditorialPlanRequest):
             'insertions': [item['insertion'] for item in added],
             'paid_calls': 0,
             'note': 'Plano editorial baseado no tema, cenário e elenco fixo do canal. As evidências do canal serão consultadas novamente ao gerar cada animação; aplicar o plano não gera mídia nem reserva orçamento.'}
+
+
+@router.post('/projects/{pid}/intake-enrichment', dependencies=[Depends(require_spend_permission)])
+def enrich_workshop_intake(pid: uuid.UUID, body: IntakeRequest):
+    """Turn one short human brief into a reviewed scene and eight insertion ideas."""
+    import hashlib
+    from .form_assistant import bounded_json_call
+    from .niche_profiles import resolve
+    from .orchestration import resolved_direction, remember
+    if not body.confirm_cost:
+        raise HTTPException(422, 'Confirme a reserva de até US$ 0,10 para enriquecer a ideia.')
+    with db() as c:
+        row = project(c, pid)
+        existing = c.execute("""SELECT id,status FROM factory_tasks
+            WHERE kind='workshop_intake_enrichment_20261212' AND payload->>'project_id'=%s
+              AND status IN ('QUEUED','SUBMITTING','RUNNING','UNCERTAIN')
+            ORDER BY created_at DESC LIMIT 1""", (str(pid),)).fetchone()
+        if existing:
+            raise HTTPException(409, 'Há uma sugestão anterior em andamento ou sem confirmação. Atualize a tela e confira o estado antes de pedir outra.')
+        if row['revision'] != body.revision:
+            raise HTTPException(409, 'O projeto mudou; atualize antes de pedir a proposta.')
+        draft = Draft.model_validate(row['data'])
+        intent_draft = draft.model_copy(deep=True)
+        intent_draft.theme = body.brief.strip()
+        recipe = project_recipe(c, row, draft) if draft.recipe_id else None
+        identity = identity_profile_for_channel(c, row['channel_id'])
+        direction = resolved_direction(c, row, intent_draft, recipe, identity)
+        remember(c, row, direction)
+        c.commit()
+    profile = resolve((recipe or {}).get('data'))
+    if draft.minutes < 16:
+        raise HTTPException(422, 'Para distribuir oito inserções, defina pelo menos 16 minutos de duração.')
+    if any(clip.image_id or clip.video_id for clip in [draft.base, *draft.clips]):
+        raise HTTPException(409, 'Este projeto já tem mídia gerada. Duplique-o ou crie um projeto novo para testar outra direção.')
+    system = (
+        'Você transforma uma ideia curta em um plano original para um vídeo longo de música ambiente. Retorne somente JSON com '
+        'theme, scene, scene_motion, base_motion, insertions e rationale. insertions precisa conter exatamente oito objetos com name, motion e minute, '
+        'em ordem crescente e separados por pelo menos dois minutos. Cada inserção descreve uma ação visual curta que volta à pose-base; ela não pode '
+        'criar um novo personagem, trocar identidade, mover a câmera ou alterar o cenário. A cena-base precisa sustentar um loop contínuo e discreto. '
+        'Use a receita/perfil como regra permanente do nicho e do estilo. O tema sazonal pode aparecer em detalhes reconhecíveis, sem transformar todo o quadro '
+        'em decoração temática nem apagar a linguagem visual do nicho. Mantenha as inserções distribuídas pela duração, com variedade e coerência, evitando '
+        'repetições. Não prometa qualidade, retenção, monetização, licença ou resultado de geração. Não invente ativos existentes. Tudo é apenas uma proposta para revisão humana.'
+    )
+    user = json.dumps({
+        'ideia_do_usuario': body.brief,
+        'perfil_de_nicho_da_receita': profile,
+        'direcao_resolvida_sha256': direction['sha256'],
+        'duracao_minutos': draft.minutes,
+        'personagens_aprovados': [item.model_dump(mode='json') for item in draft.characters],
+        'cenario_atual': draft.scene,
+    }, ensure_ascii=False)
+    input_sha = hashlib.sha256(user.encode('utf-8')).hexdigest()
+    kind = 'workshop_intake_enrichment_20261212'
+    proposal, reused, cost = bounded_json_call(
+        body.request_id, row['channel_id'], kind,
+        {'project_id': str(pid), 'project_revision': body.revision, 'direction_sha256': direction['sha256'],
+         'input_sha256': input_sha, 'brief': body.brief},
+        system, user, lambda raw: validate_intake_proposal(raw, draft), 'proposal', 'Proposta do vídeo')
+    with db() as c:
+        current = project(c, pid)
+        current_draft = Draft.model_validate(current['data'])
+        current_intent = current_draft.model_copy(deep=True)
+        current_intent.theme = body.brief.strip()
+        current_recipe = project_recipe(c, current, current_draft) if current_draft.recipe_id else None
+        current_direction = resolved_direction(c, current, current_intent, current_recipe,
+                                               identity_profile_for_channel(c, current['channel_id']))
+    if current['revision'] != body.revision or current_direction['sha256'] != direction['sha256']:
+        raise HTTPException(409, 'O projeto mudou durante a sugestão. A proposta foi salva; atualize a tela antes de usá-la.')
+    result = {'proposal': proposal, 'reused': reused, 'generation_started': False,
+              'direction_sha256': direction['sha256']}
+    if not reused:
+        result['cost_usd'] = cost
+    return result
+
+
+@router.get('/projects/{pid}/intake-enrichment')
+def get_workshop_intake(pid: uuid.UUID):
+    """Restore the latest proposal after reload and make stale or uncertain work visible."""
+    with db() as c:
+        row = project(c, pid)
+        task = c.execute("""SELECT id,status,payload,detail,updated_at FROM factory_tasks
+            WHERE kind='workshop_intake_enrichment_20261212' AND payload->>'project_id'=%s
+            ORDER BY created_at DESC LIMIT 1""", (str(pid),)).fetchone()
+    if not task:
+        return {'task': None}
+    payload = task['payload']
+    return {'task': {'id': str(task['id']), 'status': task['status'], 'detail': task['detail'],
+                     'proposal': payload.get('proposal'), 'brief': payload.get('brief'),
+                     'direction_sha256': payload.get('direction_sha256'),
+                     'stale': payload.get('project_revision') != row['revision'],
+                     'updated_at': task['updated_at']}}
 
 
 @router.post('/projects/{pid}/clips/{cid}/split')

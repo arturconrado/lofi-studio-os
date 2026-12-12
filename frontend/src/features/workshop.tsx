@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'preact/hooks';
 import { OrchestrationPanel } from './orchestration';
 import { EpisodeBriefPanel } from './episode-brief';
+import { WorkshopIntake } from './workshop-intake';
 import { ImpactPreview } from './edit-impact';
 import { api, post, put, uuid } from '../lib/api';
 import { useResource } from '../lib/resource';
@@ -437,8 +438,16 @@ export function Workshop({ id }: { id?: string }) {
       <Field label="Motivo"><textarea class="textarea" rows={4} autoFocus value={attemptReason} onInput={e => setAttemptReason(e.currentTarget.value)} /></Field>
       <div class="row"><button class="btn ghost" onClick={() => { setAttemptReasonRequest(null); setAttemptReason(''); }}>Cancelar</button><button class="btn primary" disabled={!attemptReason.trim() || busy} onClick={submitAttemptReason}>{attemptReasonRequest?.mode === 'scope' ? 'Registrar escopo' : 'Continuar para confirmação de custo'}</button></div>
     </Dialog>
-    <div class="page-head"><div><h1>Criar vídeo</h1><p class="muted">Aprove o cenário com os personagens, defina as inserções e a música. O motor cuida das emendas.</p></div><div class="row">
+    <div class="page-head"><div><h1>Criar vídeo</h1><p class="muted">Descreva o vídeo em uma frase. Revise a cena e as inserções sugeridas antes de gerar qualquer mídia.</p></div><div class="row">
       {id && <><a class="btn ghost" href={href('/criar-video')}>Meus projetos / novo projeto</a><button class="btn" disabled={busy || dirty} onClick={() => run(async () => { const r = await post(`${prefix}/projects/${id}/duplicate`); navigate('/criar-video/' + r.id); })}>Duplicar projeto</button></>}<button class="btn primary" disabled={busy || !channel.value} onClick={save}>{id ? 'Salvar projeto' : 'Criar projeto'}</button></div></div>
+    {id && d && <WorkshopIntake projectId={id} revision={d.revision} disabled={busy || dirty || visualLocked} onApply={proposal => {
+      const clips = proposal.insertions.map(item => ({ ...newClip(item.name), motion: item.motion }));
+      change({ ...draft, theme: proposal.theme, scene: proposal.scene, scene_motion: proposal.scene_motion,
+        base: { ...draft.base, motion: proposal.base_motion }, clips,
+        insertions: clips.map((clip, index) => ({ id: uuid(), clip_id: clip.id, minute: proposal.insertions[index].minute })) });
+      setMessage('Proposta aplicada ao rascunho. Ela substituiu as inserções atuais; salve para registrar a nova direção. Nenhuma mídia foi gerada.');
+      document.getElementById('project-brief')?.scrollIntoView({ behavior: 'smooth' });
+    }} />}
     {d && <section class="card stack" aria-label="Andamento do projeto">
       <div class="row"><h2 class="grow">Andamento do projeto</h2><span>{formatTime(draft.minutes)} · {ordered.length} inserções</span></div>
       <nav class="journey-links" aria-label="Etapas do vídeo">

@@ -22,6 +22,8 @@ AGENTS=[
      'produces':'Referências com fonte, motivo e tipo de observação'},
     {'id':'creative_brief','label':'Briefing criativo','kind':'human','cost':'free','module':'studio/episode_brief.py + studio/visual_workshop.py',
      'produces':'Tema, cena e ações originais do episódio'},
+    {'id':'creative_intake','label':'Enriquecer ideia com IA','kind':'ai_agent','cost':'paid','module':'studio/workshop_api.py + studio/form_assistant.py',
+     'produces':'Cena-base e oito inserções propostas para revisão humana'},
     {'id':'identity','label':'Identidade visual do canal','kind':'harness','cost':'free','module':'studio/workshop_api.py (identity_profile_for_channel)',
      'produces':'Referências aprovadas vinculadas ao projeto'},
     {'id':'visual_generator','label':'Gerador visual','kind':'ai_agent','cost':'paid','module':'studio/workshop_provider.py',
@@ -100,7 +102,7 @@ def step(agent,status,reason,expected,cost=None,action=None):
             'expected_result':expected,'cost_usd':cost,'action':action}
 
 
-def plan_steps(detail,direction,draft,opening_required=False,thumbnail_state=None):
+def plan_steps(detail,direction,draft,opening_required=False,thumbnail_state=None,intake_task=None):
     """Ordered steps from the project's real state. Statuses: done, ready, waiting_human, running, blocked, recommended, not_available."""
     states=detail['states'];media=detail['media'];jobs=detail['jobs'];identity=detail['identity']
     automatic=draft.automatic_motion
@@ -120,6 +122,34 @@ def plan_steps(detail,direction,draft,opening_required=False,thumbnail_state=Non
     elif episode['sha256']:brief_state=('done',f"Briefing v{episode['revision']} salvo e aplicado aos pedidos.")
     else:brief_state=('recommended','Cena definida. Registre o briefing (conceito original, abertura e miniatura) para que ele oriente música, imagem e montagem.')
     steps.append(step('creative_brief',*brief_state,'Conceito original do episódio dentro da identidade do canal.'))
+    if intake_task and intake_task['status'] in ('QUEUED','SUBMITTING','RUNNING'):
+        intake_state=('running','A IA está preparando a proposta para este projeto.')
+    elif intake_task and intake_task['status']=='COMPLETED':
+        proposal=(intake_task.get('payload') or {}).get('proposal') or {}
+        applied=(draft.theme==proposal.get('theme') and draft.scene==proposal.get('scene') and
+                 draft.scene_motion==proposal.get('scene_motion') and draft.base.motion==proposal.get('base_motion') and
+                 len(draft.insertions)==len(proposal.get('insertions') or []) and all(
+                     any(item.minute==event['minute'] and (clip:=next((c for c in draft.clips if str(c.id)==str(event['clip_id'])),None))
+                         and clip.name==event['name'] and clip.motion==event['motion'] for item in draft.insertions)
+                     for event in proposal.get('insertions') or []))
+        if applied:
+            intake_state=('done','Proposta aplicada ao rascunho; confira a cena e os oito horários.')
+        elif proposal and intake_task['payload'].get('project_revision') != detail.get('revision'):
+            intake_state=('recommended','O projeto mudou depois desta proposta; peça uma nova versão ou continue com a direção atual.')
+        else:
+            intake_state=('waiting_human','A proposta está pronta. Revise e aplique ou ajuste o briefing antes de produzir.')
+    elif intake_task and intake_task['status']=='UNCERTAIN':
+        intake_state=('waiting_human','Confirme o resultado da sugestão existente antes de enviar outra solicitação.')
+    elif any(states.get(str(clip.id), {}).get('image_approved') or states.get(str(clip.id), {}).get('video_ready')
+             for clip in [draft.base, *draft.clips]):
+        intake_state=('recommended','A produção já tem materiais; use a proposta curta em um projeto novo.')
+    elif episode['sha256']:
+        intake_state=('done','Este projeto já tem briefing salvo; a proposta curta é opcional.')
+    elif draft.theme.strip():
+        intake_state=('recommended','A direção já foi preenchida; use a proposta curta se quiser enriquecer o tema e criar oito inserções.')
+    else:
+        intake_state=('ready','Descreva o vídeo em uma frase para receber uma proposta de cena e oito inserções.')
+    steps.append(step('creative_intake',*intake_state,'Brief curto enriquecido pelo perfil da receita, com aprovação humana antes da produção.'))
     if identity['configured']:
         steps.append(step('identity','done' if identity['bound'] else 'waiting_human',
             'Referências aprovadas do canal vinculadas.' if identity['bound'] else 'Salve uma versão do projeto para vincular a identidade aprovada do canal.',
@@ -207,11 +237,12 @@ def orchestration(pid:uuid.UUID):
     with db() as c:
         from .episode_brief import latest_data
         episode=latest_data(c,pid)
+        intake_task=c.execute("SELECT status,payload FROM factory_tasks WHERE kind='workshop_intake_enrichment_20261212' AND payload->>'project_id'=%s ORDER BY created_at DESC LIMIT 1",(str(pid),)).fetchone()
         states=set()
         if c.execute("SELECT to_regclass('workshop_thumbnails') t").fetchone()['t']:
             states={r['state'] for r in c.execute('SELECT state FROM workshop_thumbnails WHERE project_id=%s',(pid,)).fetchall()}
     thumbnail_state={'decided':bool((episode or {}).get('thumbnail')),'approved':'approved' in states,'review':'review_required' in states}
-    steps=plan_steps(view,direction,draft,bool((episode or {}).get('opening')),thumbnail_state)
+    steps=plan_steps(view,direction,draft,bool((episode or {}).get('opening')),thumbnail_state,intake_task)
     with db() as c:
         used=c.execute("""SELECT payload->>'direction_sha256' sha,payload->>'operation' operation,count(*) n FROM factory_tasks
                           WHERE payload->>'project_id'=%s AND payload ? 'direction_sha256' GROUP BY 1,2""",(str(pid),)).fetchall()
