@@ -15,7 +15,7 @@ type AttemptReasonRequest =
   | { mode: 'correction'; clip: Clip; kind: 'image' | 'video'; variantKey?: string; quote: any; history: string; revision: number; resolution: '720p' | '1080p' };
 type PaidApproval = { clip: Clip; kind: 'image' | 'video'; variantKey?: string; quote: any; history: string; reason?: string; revision: number; resolution: '720p' | '1080p' };
 type Draft = { recipe_id?: string | null; recipe_sha256?: string | null; recipe_visual_direction?: string; automatic_motion?: boolean; identity_profile?: string | null; name: string; minutes: number; theme: string; scene: string; scene_motion: string; scene_references: string[];
-  characters: Character[]; base: Clip; clips: Clip[]; insertions: { id: string; clip_id: string; minute: number }[]; music_program_id: string | null; music_brief?: string; generated_ambience?: string; generated_ambience_gain_db?: number };
+  characters: Character[]; base: Clip; clips: Clip[]; insertions: { id: string; clip_id: string; minute: number }[]; music_program_id: string | null; final_audio_program_id?: string | null; audio_asset_id?: string | null; music_brief?: string; generated_ambience?: string; generated_ambience_gain_db?: number };
 type SemanticReceipt = { state: 'passed' | 'blocked'; findings: Record<string,{verdict:string; evidence:string; correction:string; frames:number[]}> };
 type Media = { semantic_review?: SemanticReceipt; semantic_current?: boolean; id: string; url: string; sha256: string; kind: string; approved: boolean; clip_id?: string; resolution?: '720p' | '1080p' };
 type Variant = { key: string; minutes: number[]; event_ids: string[]; image_id: string | null; video_id: string | null; image_approved: boolean; video_ready: boolean; video_approved: boolean; seams_approved: boolean; source_ready: boolean };
@@ -27,7 +27,7 @@ type Detail = { id: string; revision: number; data: Draft; media: Record<string,
   jobs: { id: string; status: string; detail: string; operation: string; clip_id?: string; variant_key?: string | null; url?: string; asset_url?: string; asset_id?: string; short_title?: string; created_at?: string; reserved_usd?: number; actual_usd?: number | null; soundtrack_resume?: {additional_usd:string;preserved_tracks:number;remaining_calls_max:number}; attempt_stage?: 'initial' | 'correction'; reconciliation_state?: 'provider_polling' | 'callback_pending' | 'manual_reconciliation'; cancel_state?: 'requested' | 'confirmed' | 'remote_finished' | 'before_submission'; editorial_memory?: { version:string; intent:string; count:number; kinds:string[]; source_ids:string[]; sha256:string }; report?: { sha256: string; seconds?: number; width?: number; height?: number; director?: ContinuityReport; proof_windows?: {proof_start:number; program_start:number; seconds:number}[] }; director_proof?: boolean; reedit_parent_id?: string; director?: { channel_memory: { identity_profile?: string; reference_sha256s: string[] } }; continuity_diagnostics?: ContinuityReport; current?: boolean; preview_range?: [number,number]; approved: boolean }[];
   parent_videos?: { video_id: string; title: string; description: string; pilot_id: string }[];
   planning_errors?: string[];
-  music: { id: string; seconds: number }[]; library: { id: string; name: string }[] };
+  music: { id: string; seconds: number }[]; soundtracks: { id:string; name:string; seconds:number; sha256:string; approved:boolean; review_sha256?:string; mime:string }[]; library: { id: string; name: string }[] };
 const prefix = '/api/creator/workshop';
 
 function attemptContext(attempt: any) {
@@ -86,6 +86,7 @@ export function Workshop({ id }: { id?: string }) {
   const [message, setMessage] = useState('');
   const [continuityNotes, setContinuityNotes] = useState<Record<string,string>>({});
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
+  const [rightsConfirmed, setRightsConfirmed] = useState<Record<string, boolean>>({});
   const [shortTitle, setShortTitle] = useState('Rainy Café Coding Focus | A Break with the Sleepiest Cat');
   const [shortStoryTitle, setShortStoryTitle] = useState('Uma pausa para o colega mais sonolento');
   const [shortStory, setShortStory] = useState('Numa cafeteria chuvosa à noite, uma programadora pausa a sessão de código para acariciar seu gato sonolento; depois, volta ao teclado enquanto ele se ajeita na almofada.');
@@ -277,6 +278,11 @@ export function Workshop({ id }: { id?: string }) {
     if (!file || !id) return;
     await run(async () => { const form = new FormData(); form.append('file', file); const r = await api(`${prefix}/projects/${id}/references`, { method: 'POST', body: form }); apply(r.id); }, 'Referência adicionada. Salve o projeto para usá-la.');
   };
+  const uploadSoundtrack = async (file: File | undefined) => {
+    if (!file || !id) return;
+    await run(async () => { const form = new FormData(); form.append('file', file); await api(`${prefix}/projects/${id}/soundtracks`, { method:'POST', body:form }); }, 'Faixa enviada. Confirme os direitos e aprove-a para usar no vídeo.');
+  };
+  const approveSoundtrack = (item: Detail['soundtracks'][number]) => run(() => post(`${prefix}/projects/${id}/soundtracks/${item.id}/review`, {sha256:item.sha256,confirm_rights:true}), 'Faixa aprovada para esta montagem.');
   const references = (refs: string[], apply: (next: string[]) => void, label: string) => <div class="stack" style={{ gap: '8px' }}>
     <label>{label}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={visualLocked || !id || busy || refs.length >= 4}
       onChange={e => { const input = e.currentTarget; upload(input.files?.[0], aid => apply([...refs, aid])); input.value = ''; }} /></label>
@@ -390,11 +396,13 @@ export function Workshop({ id }: { id?: string }) {
   const soundtrackTargetSeconds = Math.ceil(draft.minutes * 60);
   const soundtrackTrackCap = Math.max(1, Math.ceil((soundtrackTargetSeconds - 1.5) / (120 - 1.5))) + (soundtrackTargetSeconds > 180 ? 1 : 0);
   const soundtrackCostCap = Number((soundtrackTrackCap * 0.08).toFixed(2));
+  const reusesAudio = !!(draft.audio_asset_id || draft.final_audio_program_id);
   const renderFull = () => {
     if (!id || !d) return;
     return run(() => post(`${prefix}/projects/${id}/render`, {
-      request_id: uuid(), revision: d.revision, max_usd: soundtrackCostCap, confirm_cost: true, output_resolution: outputResolution
-    }), 'Montagem enviada com geração de trilha inédita.');
+      request_id: uuid(), revision: d.revision, max_usd: reusesAudio ? 0 : soundtrackCostCap,
+      confirm_cost: !reusesAudio, output_resolution: outputResolution
+    }), reusesAudio ? 'Montagem enviada com a faixa selecionada; não haverá nova geração musical.' : 'Montagem enviada com geração de trilha inédita.');
   };
   const nextAction = () => {
     if(!id || dirty) return save();
@@ -578,13 +586,16 @@ export function Workshop({ id }: { id?: string }) {
       <Field label="Resolução do vídeo final"><select class="select" value={outputResolution} onChange={e => setOutputResolution(e.currentTarget.value as 'auto' | '1080p_upscaled')}><option value="auto">Automática conforme os trechos</option><option value="1080p_upscaled">Full HD 1080p, ampliando trechos de menor resolução</option></select><small>A ampliação usa o FFmpeg local; trechos gerados em 720p não ganham detalhes nativos de 1080p.</small></Field>
       {draft.base.video_id && d?.media[draft.base.video_id]?.resolution === '720p' && <p class="notice warn">A base selecionada foi gerada em 720p. {outputResolution === 'auto' ? 'A montagem automática usará 720p se algum trecho tiver resolução inferior a Full HD.' : 'O vídeo final terá 1080p, com esta base ampliada.'} Selecionar 1080p para novas gerações não altera a base existente.</p>}
       {draft.recipe_id && <p class="notice">Receita versionada vinculada a este projeto. A primeira trilha será composta a partir dela, sem exigir áudio anterior. O tema e a direção abaixo orientam as variações criativas.</p>}
-      <Field label="Referência de estilo musical"><select disabled={!!draft.recipe_id} class="select" value={draft.music_program_id || ''} onChange={e => field('music_program_id', e.currentTarget.value || null)}><option value="">{draft.recipe_id ? 'Receita versionada deste projeto' : 'Padrão: estilo da produção mais recente do canal'}</option>{d?.music.map(m => <option value={m.id}>{m.id} · {Math.floor(m.seconds / 60)} min de referência</option>)}</select><small>O áudio dessa produção não será reutilizado. O Harness cria uma trilha inédita para o tema atual e remove os arquivos temporários ao concluir o vídeo.</small></Field>
+      <Field label="Referência de estilo musical"><select disabled={!!draft.recipe_id} class="select" value={draft.music_program_id || ''} onChange={e => field('music_program_id', e.currentTarget.value || null)}><option value="">{draft.recipe_id ? 'Receita versionada deste projeto' : 'Padrão: estilo da produção mais recente do canal'}</option>{d?.music.map(m => <option value={m.id}>{m.id} · {Math.floor(m.seconds / 60)} min de referência</option>)}</select><small>Esta referência orienta uma composição inédita. Para manter uma faixa pronta, selecione-a abaixo.</small></Field>
+      <Field label="Áudio final do vídeo"><select class="select" value={draft.audio_asset_id ? `upload:${draft.audio_asset_id}` : draft.final_audio_program_id ? `program:${draft.final_audio_program_id}` : ''} onChange={e => { const value=e.currentTarget.value; change({...draft,audio_asset_id:value.startsWith('upload:')?value.slice(7):null,final_audio_program_id:value.startsWith('program:')?value.slice(8):null}); }}><option value="">Gerar uma trilha inédita para o vídeo</option>{d?.music.map(m=><option value={`program:${m.id}`}>Faixa do canal · {m.id} · {Math.floor(m.seconds/60)} min</option>)}{(d?.soundtracks||[]).filter(s=>s.approved&&s.review_sha256===s.sha256).map(s=><option value={`upload:${s.id}`}>{s.name} · {Math.floor(s.seconds/60)} min · enviada ao projeto</option>)}</select><small>Ao reutilizar uma faixa aprovada, o vídeo usa os mesmos bytes e não reserva custo para gerar música.</small></Field>
+      <Field label="Enviar música já pronta"><input type="file" accept="audio/mpeg,audio/wav,audio/flac,audio/ogg,audio/mp4,.mp3,.wav,.flac,.ogg,.m4a" disabled={!id||busy} onChange={e=>{const input=e.currentTarget;uploadSoundtrack(input.files?.[0]);input.value='';}}/><small>Até 128 MB. A faixa precisa cobrir a duração inteira do vídeo. Salve o projeto antes de enviar.</small></Field>
+      {(d?.soundtracks||[]).map(s=><article class="notice stack" key={s.id}><div><strong>{s.name}</strong> · {formatTime(s.seconds/60)} · {s.approved&&s.review_sha256===s.sha256?'aprovada':'aguardando aprovação'}</div><audio controls preload="metadata" src={`${prefix}/projects/${id}/soundtracks/${s.id}`} /><label><input type="checkbox" checked={!!rightsConfirmed[s.id]} onChange={e=>setRightsConfirmed({...rightsConfirmed,[s.id]:e.currentTarget.checked})}/> Confirmo que criei esta faixa ou tenho licença/permissão para usá-la.</label>{!(s.approved&&s.review_sha256===s.sha256)&&<button class="btn" disabled={busy||!rightsConfirmed[s.id]} onClick={()=>approveSoundtrack(s)}>Aprovar faixa e direitos</button>}</article>)}
       <div class="grid cols-2">
         <Field label="Ambiência gerada com o vídeo-base (opcional)" hint="Ex.: café distante com xícaras. Gerada pelo modelo de vídeo junto com a base, emendada em loop sob a música; substitui a ambiência da receita neste projeto e exige escuta."><input class="input" maxLength={200} value={draft.generated_ambience || ''} onInput={e => field('generated_ambience', e.currentTarget.value)} /></Field>
         {draft.generated_ambience && <Field label="Volume da ambiência (dB)"><input class="input" type="number" min={-40} max={-12} value={draft.generated_ambience_gain_db ?? -26} onInput={e => field('generated_ambience_gain_db', Number(e.currentTarget.value))} /></Field>}
       </div>
       <Field label="Direção musical desta produção"><textarea class="textarea" maxLength={2000} value={draft.music_brief || ''} onInput={e => field('music_brief', e.currentTarget.value)} placeholder="Gênero, instrumentos e detalhes sonoros desejados para este vídeo" /><small>Descreva variações para este vídeo; o estilo do canal continua como referência. Salvar não inicia geração.</small></Field>
-      <p class="faint">Ao clicar em montar, você autoriza um teto de até {soundtrackTrackCap} composições, US$ {soundtrackCostCap.toFixed(2)}. Esse valor aparece antes do início e o servidor bloqueia a tarefa se o limite global ou o deste projeto não comportar a reserva. Se a duração medida das composições não cobrir o vídeo, a montagem para sem completar o arquivo ou fazer chamadas pagas extras automaticamente.</p>
+      <p class="faint">{reusesAudio ? 'A montagem usará a faixa selecionada, sem custo de geração musical. As gerações de cenas continuam sujeitas à cotação e aprovação de cada trecho.' : `A montagem exige um teto de até ${soundtrackTrackCap} composições, US$ ${soundtrackCostCap.toFixed(2)}. O servidor bloqueia a tarefa se o limite global ou o deste projeto não comportar a reserva. Se a duração medida das composições não cobrir o vídeo, a montagem para sem chamadas pagas extras automaticamente.`}</p>
       {!semanticReady && <p role="status">Avalie identidade, objetos e ação de cada animação selecionada antes da montagem final. Avaliações ausentes, incertas ou desatualizadas bloqueiam a produção.</p>}
       <button class="btn primary" disabled={!id || dirty || busy || !allApproved || !semanticReady || scheduleIssue || activeRender} onClick={renderFull}>Montar vídeo completo</button>
     </section>

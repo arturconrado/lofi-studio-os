@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ "${1:-}" == "--workshop" ]]; then
+  exec scripts/start-workshop-local.sh
+fi
+
 missing=()
 for executable in uv npm ffmpeg ffprobe; do
   command -v "$executable" >/dev/null 2>&1 || missing+=("$executable")

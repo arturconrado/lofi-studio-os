@@ -431,6 +431,10 @@ def tick():
                 'generation_reserved_usd':audio_plan.get('reserved_usd'),
                 'generation_known_cost_usd':audio_plan.get('known_cost_usd'),
                 'source_preserved':False,'temporary_audio_removed_after_render':True})
+        elif p.get('audio') and not p.get('reedit_source'):
+            report['audio_reuse']={'source_type':p['audio'].get('source_type','reviewed_channel_program'),
+                'source_sha256':p['audio'].get('sha256'),'source_id':p.get('audio_source_id'),
+                'paid_audio_generations':0,'original_source_preserved':True}
         if ephemeral and audio_plan.get('timeline_tracks') and not p.get('director_proof') and not p.get('preview_range'):
             from .delivery import tracklist, chapters
             report['tracklist']=tracklist(audio_plan['timeline_tracks'],report['seconds'])
