@@ -50,6 +50,16 @@ def test_capability_blocker_stops_the_plan_at_the_profile():
     assert next_step(steps)['agent']=='channel_profile' and next_step(steps)['status']=='blocked'
 
 
+def test_short_ai_intake_is_registered_as_reviewable_and_never_auto_started():
+    draft,media=fixture()
+    agent=next(item for item in AGENTS if item['id']=='creative_intake')
+    assert agent['kind']=='ai_agent' and agent['cost']=='paid'
+    steps=plan_steps(detail_for(draft,media),direction(),draft)
+    intake=next(item for item in steps if item['agent']=='creative_intake')
+    assert intake['status'] in ('ready','recommended')
+    assert 'aprovação humana' in intake['expected_result']
+
+
 def test_downstream_agents_stay_blocked_until_their_inputs_exist():
     draft,media=fixture()
     states={str(cl.id):{} for cl in [draft.base,*draft.clips]}
