@@ -129,6 +129,9 @@ def bounded_json_call(request_id,channel_id,kind,meta,system,user,transform,resu
     with db() as c:
         c.execute('SELECT pg_advisory_xact_lock(192837467)')
         if c.execute('SELECT 1 FROM factory_tasks WHERE id=%s',(request_id,)).fetchone():raise HTTPException(409,'Pedido já registrado')
+        if meta.get('project_id') and c.execute("""SELECT 1 FROM factory_tasks WHERE kind=%s AND payload->>'project_id'=%s
+            AND status IN ('QUEUED','SUBMITTING','RUNNING','UNCERTAIN') LIMIT 1""",(kind,meta['project_id'])).fetchone():
+            raise HTTPException(409,'Já existe uma solicitação ativa ou sem confirmação para este projeto; não haverá outra cobrança.')
         if meta.get('project_id'):
             from .workshop_api import project,project_generation_usage
             project(c,uuid.UUID(meta['project_id']),True)
