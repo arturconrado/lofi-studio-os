@@ -1,0 +1,109 @@
+name: lofi-workshop-local
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: local-data/workshop.env
+    volumes:
+      - workshop-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, 'yes']
+    volumes:
+      - workshop-redis:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: dappros/minio@sha256:624bad2fe79a8613aa3c5c9b765ebcab365080b8445cf1b05c357cc7753725f0
+    restart: unless-stopped
+    env_file: local-data/workshop.env
+    command: [server, /data, --console-address, ':9001']
+    volumes:
+      - workshop-media:/data
+  minio-init:
+    build: .
+    env_file: local-data/workshop.env
+    depends_on:
+      minio:
+        condition: service_started
+    command:
+      - python
+      - -c
+      - |
+        import os, time, boto3
+        from botocore.config import Config
+        client = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'],
+            aws_access_key_id=os.environ['S3_ACCESS_KEY_ID'],
+            aws_secret_access_key=os.environ['S3_SECRET_ACCESS_KEY'],
+            region_name=os.getenv('S3_REGION', 'us-east-1'),
+            config=Config(connect_timeout=3, read_timeout=3, retries={'max_attempts': 1}))
+        for attempt in range(60):
+            try:
+                client.head_bucket(Bucket=os.environ['S3_BUCKET'])
+                break
+            except Exception:
+                try:
+                    client.create_bucket(Bucket=os.environ['S3_BUCKET'])
+                    break
+                except Exception:
+                    if attempt == 59:
+                        raise RuntimeError('Não foi possível preparar o armazenamento local')
+                    time.sleep(1)
+    restart: 'no'
+
+  studio:
+    build: .
+    restart: unless-stopped
+    env_file: local-data/workshop.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: [uvicorn, studio.api:app, --host, '0.0.0.0', --port, '8787', --no-access-log, --workers, '1']
+    ports: ['127.0.0.1:18787:8787']
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,size=192m,uid=10002,gid=10002']
+    security_opt: [no-new-privileges:true]
+    pids_limit: 100
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health',timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  workshop-worker:
+    build: .
+    restart: unless-stopped
+    env_file: local-data/workshop.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    command: [python, -m, studio.exports]
+    read_only: true
+    tmpfs: ['/tmp:rw,nosuid,size=192m,uid=10002,gid=10002']
+    security_opt: [no-new-privileges:true]
+    pids_limit: 100
+
+volumes:
+  workshop-postgres:
+  workshop-redis:
+  workshop-media:

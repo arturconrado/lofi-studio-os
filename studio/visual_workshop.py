@@ -60,6 +60,8 @@ class Draft(Strict):
     clips: list[Clip] = Field(default_factory=list, max_length=200)
     insertions: list[Insertion] = Field(default_factory=list, max_length=500)
     music_program_id: str | None = Field(default=None, max_length=40)
+    final_audio_program_id: str | None = Field(default=None, max_length=40)
+    audio_asset_id: uuid.UUID | None = None
     music_brief: str = Field(default='', max_length=2000)
     # Continuous ambience generated with the base loop's video (empty = none from the generator).
     generated_ambience: str = Field(default='', max_length=200)
@@ -67,6 +69,8 @@ class Draft(Strict):
 
     @model_validator(mode='after')
     def schedule(self):
+        if self.audio_asset_id and self.final_audio_program_id:
+            raise ValueError('Selecione uma faixa enviada ou uma faixa do canal, não ambas')
         clips = {str(c.id): c for c in self.clips}
         if len(clips) != len(self.clips) or str(self.base.id) in clips:
             raise ValueError('Cada trecho deve ter um identificador único')

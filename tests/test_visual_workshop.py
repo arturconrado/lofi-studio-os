@@ -43,6 +43,38 @@ def test_music_direction_flows_into_new_soundtrack_without_invalidating_visuals(
     assert signature(d, d.base, 'video', 'a'*64) == before_video
 
 
+def test_uploaded_project_soundtrack_must_be_reviewed_and_covers_full_video(monkeypatch):
+    from fastapi import HTTPException
+    from studio import workshop_api as api
+    d, _ = fixture()
+    d.minutes = 1
+    d.audio_asset_id = uuid.uuid4()
+    data = {'key':'private/audio.mp3','sha256':'a'*64,'seconds':60,'approved':True,
+            'review_sha256':'a'*64,'rights_confirmed':True,'name':'Christmas lo-fi'}
+    class Result:
+        def fetchone(self): return {'data':data}
+    class Store:
+        def head_object(self, **kwargs): assert kwargs['Key']==data['key']
+    class Connection:
+        def execute(self, query, params):
+            assert params == (d.audio_asset_id,'project')
+            return Result()
+    monkeypatch.setattr(api, 'storage', lambda:Store())
+    monkeypatch.setenv('S3_BUCKET','test-bucket')
+    resolved=api.soundtrack(Connection(),{'id':'project','channel_id':'channel'},d)
+    assert resolved['key']==data['key'] and resolved['sha256']==data['sha256']
+    assert resolved['source_type']=='uploaded_project_audio' and resolved['target_seconds']==60
+    data['approved']=False
+    with pytest.raises(HTTPException, match='Aprove a faixa'):
+        api.soundtrack(Connection(),{'id':'project','channel_id':'channel'},d)
+    data['approved']=True;data['review_sha256']='b'*64
+    with pytest.raises(HTTPException, match='Aprove a faixa'):
+        api.soundtrack(Connection(),{'id':'project','channel_id':'channel'},d)
+    data['review_sha256']='a'*64;data['seconds']=59
+    with pytest.raises(HTTPException, match='mais curta'):
+        api.soundtrack(Connection(),{'id':'project','channel_id':'channel'},d)
+
+
 def test_existing_base_identity_review_binds_exact_video_source_and_reference_pack():
     from fastapi import HTTPException
     from studio.workshop_api import attest_existing_base_identity, identity_asset_matches

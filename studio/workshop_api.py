@@ -36,6 +36,9 @@ def ensure(c):
     c.execute('''CREATE TABLE IF NOT EXISTS visual_media(
       id UUID PRIMARY KEY, project_id UUID NOT NULL REFERENCES visual_projects(id),
       data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
+    c.execute('''CREATE TABLE IF NOT EXISTS visual_soundtracks(
+      id UUID PRIMARY KEY, project_id UUID NOT NULL REFERENCES visual_projects(id),
+      data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
     c.execute('''CREATE TABLE IF NOT EXISTS visual_library(
       id UUID PRIMARY KEY, channel_id UUID NOT NULL REFERENCES radio_channels(id),
       name TEXT NOT NULL, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())''')
@@ -139,6 +142,10 @@ def assets(c, pid):
     return {str(a['id']): a['data'] | {'id': str(a['id']),
             'url': f'/api/creator/workshop/projects/{pid}/media/{a["id"]}'}
             for a in c.execute('SELECT * FROM visual_media WHERE project_id=%s', (pid,)).fetchall()}
+
+
+def soundtracks(c, pid):
+    return c.execute('SELECT id,data FROM visual_soundtracks WHERE project_id=%s ORDER BY created_at DESC', (pid,)).fetchall()
 
 
 def identity_profile_for_channel(c, channel_id):
@@ -985,6 +992,7 @@ def detail(pid: uuid.UUID):
               WHERE y.channel_id=%s AND y.state='uploaded' AND a.status='approved'
                 AND a.video_key LIKE %s ORDER BY y.updated_at DESC LIMIT 20''',
               (row['channel_id'], f'visual-workshop/{pid}/renders/%')).fetchall()
+        soundtrack_rows = soundtracks(c,pid)
     state_cache={};planning_errors=[]
     try:validate_continuations(draft)
     except ValueError as exc:planning_errors.append(str(exc))
@@ -1019,6 +1027,7 @@ def detail(pid: uuid.UUID):
             'identity': identity_reference_status(pid, identity, draft, media) | {'candidates':candidates}, 'planning_errors':planning_errors,
             'states': states,
             'jobs': [public_task(j) for j in jobs], 'music': music, 'parent_videos': parents,
+            'soundtracks': [{'id':str(s['id']), **s['data']} for s in soundtrack_rows],
             'library': [{'id': l['id'], 'name': l['name']} for l in library]}
 
 
@@ -1128,6 +1137,67 @@ async def upload_reference(pid: uuid.UUID, file: UploadFile = File(...)):
     with db() as c:
         aid, _ = store_media(c, pid, raw, 'reference', 'image/png'); c.commit()
     return {'id': str(aid)}
+
+
+@router.post('/projects/{pid}/soundtracks')
+async def upload_soundtrack(pid: uuid.UUID, file: UploadFile = File(...)):
+    ready()
+    with db() as c:
+        project(c, pid)
+    raw = await file.read(128 * 1024**2 + 1)
+    try:
+        from .core import validate_audio
+        mime, seconds, measured = validate_audio(raw)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    aid = uuid.uuid4()
+    sha = __import__('hashlib').sha256(raw).hexdigest()
+    key = f'visual-workshop/{pid}/soundtracks/{aid}/{sha}'
+    storage().put_object(Bucket=os.environ['S3_BUCKET'], Key=key, Body=raw, ContentType=mime)
+    data = {'name': Path(file.filename or 'faixa').name[:180], 'key': key, 'sha256': sha,
+            'mime': mime, 'seconds': seconds, 'measured': measured, 'approved': False}
+    with db() as c:
+        project(c, pid, True)
+        c.execute('INSERT INTO visual_soundtracks(id,project_id,data) VALUES(%s,%s,%s)',
+                  (aid, pid, json.dumps(data)))
+        c.commit()
+    return {'id': str(aid), 'data': data}
+
+
+class SoundtrackReview(Strict):
+    sha256: str = Field(pattern='^[a-f0-9]{64}$')
+    confirm_rights: bool = False
+
+
+@router.post('/projects/{pid}/soundtracks/{aid}/review')
+def review_soundtrack(pid: uuid.UUID, aid: uuid.UUID, body: SoundtrackReview):
+    ready()
+    if not body.confirm_rights:
+        raise HTTPException(422, 'Confirme que você criou a faixa ou tem licença/permissão para usá-la no vídeo.')
+    with db() as c:
+        project(c, pid, True)
+        row = c.execute('SELECT data FROM visual_soundtracks WHERE id=%s AND project_id=%s FOR UPDATE', (aid, pid)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Faixa não encontrada neste projeto.')
+        data = row['data']
+        if data.get('sha256') != body.sha256:
+            raise HTTPException(409, 'A faixa mudou. Atualize o projeto antes de aprová-la.')
+        data.update(approved=True, review_sha256=body.sha256, rights_confirmed=True)
+        c.execute('UPDATE visual_soundtracks SET data=%s WHERE id=%s', (json.dumps(data), aid))
+        audit(c, 'VISUAL_SOUNDTRACK_REVIEWED', str(aid), body.sha256)
+        c.commit()
+    return {'approved': True, 'sha256': body.sha256}
+
+
+@router.get('/projects/{pid}/soundtracks/{aid}')
+def soundtrack_file(pid: uuid.UUID, aid: uuid.UUID, request: Request):
+    with db() as c:
+        project(c, pid)
+        row = c.execute('SELECT data FROM visual_soundtracks WHERE id=%s AND project_id=%s', (aid, pid)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Faixa não encontrada neste projeto.')
+    from .miniobs import media as stream
+    return stream(request, row['data']['key'], row['data']['mime'])
 
 
 class Review(Strict):
@@ -1966,10 +2036,26 @@ def worker_online(c):
 
 
 def soundtrack(c, row, draft):
+    if draft.audio_asset_id:
+        item = c.execute('SELECT data FROM visual_soundtracks WHERE id=%s AND project_id=%s',
+                         (draft.audio_asset_id, row.get('id'))).fetchone()
+        if not item or not item['data'].get('approved') or item['data'].get('review_sha256') != item['data'].get('sha256') or not item['data'].get('rights_confirmed'):
+            raise HTTPException(409, 'Aprove a faixa e confirme os direitos antes de montar o vídeo.')
+        data = item['data']
+        target = draft.minutes * 60
+        if float(data.get('seconds') or 0) + .05 < target:
+            raise HTTPException(409, 'A faixa aprovada é mais curta que o vídeo. Escolha uma faixa maior ou reduza a duração.')
+        storage().head_object(Bucket=os.environ['S3_BUCKET'], Key=data['key'])
+        return {'key':data['key'], 'sha256':data['sha256'], 'snapshot':data['sha256'],
+                'source_seconds':float(data['seconds']), 'target_seconds':target,
+                'trim_seconds':max(0.0,float(data['seconds'])-target), 'source_type':'uploaded_project_audio',
+                'name':data.get('name','Faixa enviada')}
     from .miniobs import program_snapshot
     query = "SELECT * FROM production_batches WHERE channel_id=%s AND state='ready' AND seconds>=%s"
     params = [row['channel_id'], draft.minutes * 60]
-    if draft.music_program_id:
+    if draft.final_audio_program_id:
+        query += ' AND id=%s'; params.append(draft.final_audio_program_id)
+    elif draft.music_program_id:
         query += ' AND id=%s'; params.append(draft.music_program_id)
     candidates = c.execute(query + ' ORDER BY updated_at DESC', params).fetchall()
     for source in candidates:
@@ -1988,7 +2074,7 @@ def soundtrack(c, row, draft):
                 continue
             return {'program_id': source['id'], 'key': source['audio_key'], 'sha256': audio['sha256'],
                     'snapshot': sha, 'source_seconds': measured, 'target_seconds': target,
-                    'trim_seconds': max(0.0,measured-target)}
+                    'trim_seconds': max(0.0,measured-target), 'source_type':'reviewed_channel_program'}
     raise HTTPException(409, 'A música é obrigatória: revise uma trilha do canal com duração suficiente. Nenhuma música será comprada automaticamente.')
 
 
@@ -2393,15 +2479,18 @@ def render(pid: uuid.UUID, body: Render):
     with db() as c:
         row = project(c, pid, True)
         old = c.execute('SELECT * FROM factory_tasks WHERE id=%s', (body.request_id,)).fetchone()
+        draft = Draft.model_validate(row['data'])
+        audio_source_id = str(draft.audio_asset_id) if draft.audio_asset_id else draft.final_audio_program_id
         if old:
             old = task(c, body.request_id, pid)
-            if old['payload']['operation'] != 'render' or old['payload'].get('output_resolution', 'auto') != body.output_resolution:
+            if (old['payload']['operation'] != 'render' or
+                    old['payload'].get('output_resolution', 'auto') != body.output_resolution or
+                    old['payload'].get('audio_source_id') != audio_source_id):
                 raise HTTPException(409, 'Pedido já utilizado com outra configuração')
             return public_task(old)
         if row['revision'] != body.revision: raise HTTPException(409, 'Salve a versão atual antes de montar')
         if c.execute("SELECT 1 FROM factory_tasks WHERE kind=%s AND payload->>'project_id'=%s AND payload->>'operation'='render' AND status IN ('QUEUED','RUNNING')", (KIND, str(pid))).fetchone():
             raise HTTPException(409, 'Já existe uma montagem em andamento neste projeto')
-        draft = Draft.model_validate(row['data'])
         media=assets(c,pid)
         identity=identity_profile_for_channel(c,row['channel_id'])
         require_current_identity_assets(identity,draft,media)
@@ -2416,18 +2505,21 @@ def render(pid: uuid.UUID, body: Render):
         if silent: raise HTTPException(409,'Estes trechos precisam ser gerados com o som planejado (o vídeo atual não tem áudio): '+', '.join(silent)+'. Nada foi reservado.')
         gaps=brief_blockers(episode_brief_for(c,row))
         if gaps: raise HTTPException(409,'O briefing pede algo que o estúdio não executa: '+' '.join(g['reason'] for g in gaps)+' Nada foi reservado.')
-        template = music_template(c, row, draft)
-        quote = soundtrack_quote(int(segments[-1]['end'] + .999))
-        if not body.confirm_cost:
-            raise HTTPException(422, 'Confirme o custo estimado da música original antes de montar o vídeo.')
-        if body.max_usd != quote['usd']:
-            raise HTTPException(409, f"A estimativa mudou; confirme novamente o teto de US${quote['usd']:.2f}.")
-        from .financial import check_available
-        check_available(c, quote['usd'])
-        if c.execute("SELECT to_regclass('visual_project_budgets') t").fetchone()['t']:
-            budget = c.execute('SELECT limit_usd FROM visual_project_budgets WHERE project_id=%s', (pid,)).fetchone()
-            if budget and project_generation_usage(c, pid) + quote['usd'] > budget['limit_usd']:
-                raise HTTPException(409, 'O teto autorizado deste projeto não cobre a nova trilha. Nenhuma geração foi iniciada.')
+        reuse_audio = bool(draft.audio_asset_id or draft.final_audio_program_id)
+        template = music_template(c, row, draft) if not reuse_audio else None
+        audio = soundtrack(c, row | {'id':pid}, draft) if reuse_audio else None
+        quote = soundtrack_quote(int(segments[-1]['end'] + .999)) if not reuse_audio else None
+        if quote:
+            if not body.confirm_cost:
+                raise HTTPException(422, 'Confirme o custo estimado da música original antes de montar o vídeo.')
+            if body.max_usd != quote['usd']:
+                raise HTTPException(409, f"A estimativa mudou; confirme novamente o teto de US${quote['usd']:.2f}.")
+            from .financial import check_available
+            check_available(c, quote['usd'])
+            if c.execute("SELECT to_regclass('visual_project_budgets') t").fetchone()['t']:
+                budget = c.execute('SELECT limit_usd FROM visual_project_budgets WHERE project_id=%s', (pid,)).fetchone()
+                if budget and project_generation_usage(c, pid) + quote['usd'] > budget['limit_usd']:
+                    raise HTTPException(409, 'O teto autorizado deste projeto não cobre a nova trilha. Nenhuma geração foi iniciada.')
         from .audiovisual_director import contract, channel_reviews
         editorial_evidence, editorial_meta = visual_editorial_memory(c, profile(c,row['channel_id']), draft, draft.base)
         director = contract(row['channel_id'], draft, identity, {'research':editorial_evidence,'human_reviews':channel_reviews(c,row['channel_id'])})
@@ -2436,7 +2528,8 @@ def render(pid: uuid.UUID, body: Render):
         from .orchestration import resolved_direction, remember
         direction = resolved_direction(c, row, draft, project_recipe(c, row, draft) if draft.recipe_id else None, identity); remember(c, row, direction)
         payload = {'project_id': str(pid), 'operation': 'render', 'draft_sha256': digest(row['data']),
-                   'direction_sha256': direction['sha256'], 'episode_brief_sha256': (template['plan'].get('episode_brief') or {}).get('sha256'),
+                   'direction_sha256': direction['sha256'], 'episode_brief_sha256': ((template or {}).get('plan',{}).get('episode_brief') or {}).get('sha256'),
+                   'audio_source_id': audio_source_id,
                    'sound_design': sound_design,
                    'output_resolution': body.output_resolution,
                    'seconds': segments[-1]['end'], 'segments': segments,
@@ -2451,7 +2544,11 @@ def render(pid: uuid.UUID, body: Render):
                                                                   'seconds':get_clip(draft,event.clip_id).seconds}
                                                                  for event in sorted(draft.insertions,key=lambda item:item.minute)],
                                          'target_seconds':segments[-1]['end']},
-           'audio_plan': {'mode':'new_ephemeral_theme_track','generated_ambience':bool(sound_design and sound_design.get('ambience')),
+           }
+        if reuse_audio:
+            payload['audio'] = audio
+        else:
+            payload['audio_plan'] = {'mode':'new_ephemeral_theme_track','generated_ambience':bool(sound_design and sound_design.get('ambience')),
                           'template_program_id':template['program_id'],
                           'template_source':template['plan'].get('template_source','channel_production'),
                           'recipe_id':template['plan'].get('recipe_id'),
@@ -2463,9 +2560,11 @@ def render(pid: uuid.UUID, body: Render):
                           'reserved_usd':str(quote['usd']),
                           'fade_seconds':quote['fade_seconds'],
                           'target_duration_seconds':segments[-1]['end'],
-                          'theme':draft.theme,'trim_only':True}}
-        c.execute("INSERT INTO factory_tasks(id,kind,model,payload,reserved_cost,status,detail) VALUES(%s,%s,'google/lyria-3-pro-preview',%s,%s,'QUEUED','Nova trilha temática reservada; arquivos temporários')",
-                  (body.request_id, KIND, json.dumps(payload), quote['usd'])); c.commit()
+                          'theme':draft.theme,'trim_only':True}
+        c.execute("INSERT INTO factory_tasks(id,kind,model,payload,reserved_cost,status,detail) VALUES(%s,%s,%s,%s,%s,'QUEUED',%s)",
+                  (body.request_id, KIND, 'local_ffmpeg_v1' if reuse_audio else 'google/lyria-3-pro-preview',
+                   json.dumps(payload), quote['usd'] if quote else 0,
+                   'Montagem com trilha existente; sem nova geração de áudio' if reuse_audio else 'Nova trilha temática reservada; arquivos temporários')); c.commit()
     return {'id': str(body.request_id), 'status': 'QUEUED'}
 
 
