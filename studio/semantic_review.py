@@ -23,7 +23,7 @@ class Finding(BaseModel):
     model_config = ConfigDict(extra='forbid')
     verdict: Literal['pass', 'fail', 'uncertain']
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
-    frames: list[int] = Field(min_length=1, max_length=12)
+    frames: list[int] = Field(min_length=1, max_length=49)
     evidence: str = Field(min_length=20, max_length=1000)
     correction: str = Field(max_length=1000)
 
