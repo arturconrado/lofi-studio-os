@@ -22,6 +22,7 @@ from .visual_workshop import Draft, Strict, digest, clips, get_clip, signature, 
 from .workshop_shorts import ShortSpec
 from .permissions import require_spend_permission
 from .audiovisual_director import channel_reviews
+from .visual_identity import verify_object
 
 router = APIRouter(prefix='/workshop')
 KIND = 'visual_workshop_v1'
@@ -186,6 +187,17 @@ def identity_candidates(c, channel_id, project_id=None):
         ORDER BY m.created_at DESC LIMIT 500''',(channel_id,)).fetchall()
     for row in rows:
         add('project_media',row['id'],row['project_data'].get('name','Approved visual'),row['data'])
+    if project_id:
+        for row in c.execute('''SELECT m.id,m.data,p.data->>'name' name FROM visual_media m JOIN visual_projects p ON p.id=m.project_id
+            WHERE m.project_id=%s AND p.channel_id=%s AND m.data->>'kind'='reference'
+              AND coalesce(m.data->>'source','')!='channel_identity_reference' ORDER BY m.created_at DESC LIMIT 100''',
+            (project_id,channel_id)).fetchall():
+            asset=row['data']
+            if asset.get('key') and asset.get('sha256'):
+                candidates.append({'source_type':'project_reference','source_id':str(row['id']),
+                    'title':f"{row['name']} · uploaded visual reference",
+                    'url':f"/api/creator/workshop/projects/{project_id}/identity-candidates/project_reference/{row['id']}",
+                    'sha256':asset['sha256'],'key':asset['key'],'mime':asset.get('mime','image/png')})
     for reference in published_channel_identity_references(c,channel_id,limit=10):
         if reference['sha256'] in seen:continue
         seen.add(reference['sha256']);candidates.append({'source_type':'published_pilot','source_id':reference['pilot_id'],
@@ -378,6 +390,18 @@ def verify_identity_source(identity):
             verify_object(storage(), bucket, reference['key'], reference['sha256'], limit=20 * 1024**2)
     except Exception:
         raise HTTPException(503, 'A referência visual canônica está indisponível ou mudou; nenhuma geração foi enviada.') from None
+
+
+def identity_source_available(identity):
+    if not identity:return False
+    try:
+        bucket=os.environ.get('S3_BUCKET')
+        if not bucket:return False
+        for reference in identity.get('references') or [identity]:
+            storage().head_object(Bucket=bucket,Key=reference['key'])
+        return True
+    except Exception:
+        return False
 
 
 def save(c, row, draft):
@@ -738,7 +762,7 @@ class Update(Strict):
 
 
 class IdentitySelection(Strict):
-    source_type: Literal['library','project_media','published_pilot']
+    source_type: Literal['library','project_media','published_pilot','project_reference']
     source_id: uuid.UUID
     confirm_identity: bool = False
 
@@ -819,7 +843,7 @@ def select_project_identity_reference(pid: uuid.UUID, body: IdentitySelection):
         row=project(c,pid,True);draft=Draft.model_validate(row['data'])
         candidate=next((item for item in identity_candidates(c,row['channel_id'],pid)
                         if item['source_type']==body.source_type and item['source_id']==str(body.source_id)),None)
-        if not candidate:raise HTTPException(404,'Este asset aprovado não pertence a este canal ou não está disponível')
+        if not candidate:raise HTTPException(404,'Este material visual não pertence a este canal ou não está disponível')
         if not body.confirm_identity:raise HTTPException(422,'Confirme que este asset define a identidade visual do canal')
         if body.source_type=='library':
             source_row=c.execute('SELECT name,data FROM visual_library WHERE id=%s AND channel_id=%s',(body.source_id,row['channel_id'])).fetchone()
@@ -831,24 +855,39 @@ def select_project_identity_reference(pid: uuid.UUID, body: IdentitySelection):
             asset=({'key':published['key'],'sha256':published['sha256'],'mime':published['mime'],'approved':True,'review_sha256':published['sha256']} if published else None)
             title=published['title'] if published else 'Published channel visual'
             source_row=None
+        elif body.source_type=='project_reference':
+            source_row=c.execute('''SELECT m.data,p.data project_data FROM visual_media m JOIN visual_projects p ON p.id=m.project_id
+                WHERE m.id=%s AND m.project_id=%s AND p.channel_id=%s AND m.data->>'kind'='reference'
+                  AND coalesce(m.data->>'source','')!='channel_identity_reference' ''',
+                (body.source_id,pid,row['channel_id'])).fetchone()
+            asset=source_row['data'] if source_row else None
+            title=f"{(source_row['project_data'] or {}).get('name','Project')} · uploaded visual reference" if source_row else 'Uploaded visual reference'
         else:
             source_row=c.execute('''SELECT m.id,m.project_id,m.data,p.data project_data FROM visual_media m JOIN visual_projects p ON p.id=m.project_id
                 WHERE m.id=%s AND p.channel_id=%s''',(body.source_id,row['channel_id'])).fetchone()
             asset=source_row['data'] if source_row else None
             title=(source_row['project_data'] or {}).get('name','Approved channel visual') if source_row else 'Approved channel visual'
-        if not asset or asset.get('approved') is not True or asset.get('review_sha256')!=asset.get('sha256'):
+        owner_confirmed_upload=body.source_type=='project_reference'
+        if not asset or (not owner_confirmed_upload and (asset.get('approved') is not True or asset.get('review_sha256')!=asset.get('sha256'))):
             raise HTTPException(409,'O asset deixou de estar aprovado; atualize a tela')
-        identity={'id':f"channel-visual-{row['channel_id']}-{asset['sha256'][:12]}",'pilot_id':None,
+        if owner_confirmed_upload:
+            try:verify_object(storage(),os.environ['S3_BUCKET'],asset['key'],asset['sha256'],limit=20*1024**2)
+            except Exception:raise HTTPException(409,'A referência enviada não está íntegra; envie o arquivo novamente.') from None
+        from .visual_identity import REGISTRY
+        canonical_profile=REGISTRY.get('channel_profiles',{}).get(str(row['channel_id']),{}).get('identity_profile')
+        identity={'id':canonical_profile or f"channel-visual-{row['channel_id']}-{asset['sha256'][:12]}",'pilot_id':None,
             'title':title,'key':asset['key'],'sha256':asset['sha256'],'mime':asset.get('mime','image/png'),'identity':None,
             'references':[{'key':asset['key'],'sha256':asset['sha256'],'mime':asset.get('mime','image/png'),'title':title,'pilot_id':None}]}
-        for published in published_channel_identity_references(c,row['channel_id'],limit=10-len(identity['references']),exclude_keys={ref['key'] for ref in identity['references']}):
-            if published['sha256'] not in {ref['sha256'] for ref in identity['references']}:
-                identity['references'].append(published)
-        for channel_asset in identity_candidates(c,row['channel_id']):
-            if len(identity['references'])>=10:break
-            if channel_asset['sha256'] not in {ref['sha256'] for ref in identity['references']}:
-                identity['references'].append({'key':channel_asset['key'],'sha256':channel_asset['sha256'],'mime':channel_asset['mime'],
-                                               'title':channel_asset['title'],'pilot_id':None})
+        identity['identity']=REGISTRY.get('canonical_identity') if canonical_profile else None
+        if not owner_confirmed_upload:
+            for published in published_channel_identity_references(c,row['channel_id'],limit=10-len(identity['references']),exclude_keys={ref['key'] for ref in identity['references']}):
+                if published['sha256'] not in {ref['sha256'] for ref in identity['references']}:
+                    identity['references'].append(published)
+            for channel_asset in identity_candidates(c,row['channel_id']):
+                if len(identity['references'])>=10:break
+                if channel_asset['sha256'] not in {ref['sha256'] for ref in identity['references']}:
+                    identity['references'].append({'key':channel_asset['key'],'sha256':channel_asset['sha256'],'mime':channel_asset['mime'],
+                                                   'title':channel_asset['title'],'pilot_id':None})
         identity['references']=dedupe_identity_references(identity['references'],10)
         verify_identity_source(identity)
         c.execute('''INSERT INTO visual_channel_identities
@@ -922,16 +961,21 @@ def promote_project_identity_reference(pid: uuid.UUID, body: IdentityPromotion):
 
 
 @router.get('/projects/{pid}/identity-candidates/{source_type}/{source_id}')
-def identity_candidate_media(pid: uuid.UUID, source_type: Literal['library','project_media','published_pilot'], source_id: uuid.UUID, request: Request):
+def identity_candidate_media(pid: uuid.UUID, source_type: Literal['library','project_media','published_pilot','project_reference'], source_id: uuid.UUID, request: Request):
     ready()
     with db() as c:
         row=project(c,pid)
         candidate=next((item for item in identity_candidates(c,row['channel_id'],pid)
                         if item['source_type']==source_type and item['source_id']==str(source_id)),None)
-        if not candidate:raise HTTPException(404,'Asset aprovado não encontrado neste canal')
+        if not candidate:raise HTTPException(404,'Material visual não encontrado neste canal')
         if source_type=='published_pilot':
             asset=next(({'key':ref['key'],'mime':ref['mime']} for ref in published_channel_identity_references(c,row['channel_id'],limit=30)
                         if ref['pilot_id']==str(source_id)),None)
+        elif source_type=='project_reference':
+            item=c.execute('''SELECT m.data FROM visual_media m JOIN visual_projects p ON p.id=m.project_id
+                WHERE m.id=%s AND m.project_id=%s AND p.channel_id=%s AND m.data->>'kind'='reference'
+                  AND coalesce(m.data->>'source','')!='channel_identity_reference' ''',(source_id,pid,row['channel_id'])).fetchone()
+            asset=item['data'] if item else None
         elif source_type=='library':
             item=c.execute('SELECT data FROM visual_library WHERE id=%s AND channel_id=%s',(source_id,row['channel_id'])).fetchone()
             asset=(item['data'] or {}).get('image') if item else None
@@ -939,7 +983,7 @@ def identity_candidate_media(pid: uuid.UUID, source_type: Literal['library','pro
             item=c.execute('''SELECT m.data FROM visual_media m JOIN visual_projects p ON p.id=m.project_id
                 WHERE m.id=%s AND p.channel_id=%s''',(source_id,row['channel_id'])).fetchone()
             asset=item['data'] if item else None
-    if not asset:raise HTTPException(404,'Asset aprovado não encontrado neste canal')
+    if not asset:raise HTTPException(404,'Material visual não encontrado neste canal')
     from .miniobs import media as stream
     return stream(request,asset['key'],asset.get('mime','image/png'))
 
@@ -1024,7 +1068,8 @@ def detail(pid: uuid.UUID):
                     and not (asset.get('approved') is False and asset.get('review_sha256')==asset.get('sha256')))
             except (HTTPException,ValueError,KeyError):pass
     return {'id': str(pid), 'revision': row['revision'], 'data': row['data'], 'media': media,
-            'identity': identity_reference_status(pid, identity, draft, media) | {'candidates':candidates}, 'planning_errors':planning_errors,
+            'identity': identity_reference_status(pid, identity, draft, media) | {'candidates':candidates,
+                'source_available':identity_source_available(identity) if identity else False}, 'planning_errors':planning_errors,
             'states': states,
             'jobs': [public_task(j) for j in jobs], 'music': music, 'parent_videos': parents,
             'soundtracks': [{'id':str(s['id']), **s['data']} for s in soundtrack_rows],

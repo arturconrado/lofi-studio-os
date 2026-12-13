@@ -22,7 +22,7 @@ type Variant = { key: string; minutes: number[]; event_ids: string[]; image_id: 
 type ContinuityReport = { technical_passed: boolean; joins: { at_seconds: number; passed: boolean }[]; warnings: string[] };
 type Detail = { id: string; revision: number; data: Draft; media: Record<string, Media>;
   identity?: { required: boolean; configured: boolean; profile_id: string | null; bound: boolean; title: string | null; reference_url: string | null; reference_sha256: string | null; reference_count?: number;
-    candidates: { source_type: 'library' | 'project_media' | 'published_pilot'; source_id: string; title: string; url: string; sha256: string }[] };
+    source_available?: boolean; candidates: { source_type: 'library' | 'project_media' | 'published_pilot' | 'project_reference'; source_id: string; title: string; url: string; sha256: string }[] };
   states: Record<string, { video_ready: boolean; image_approved: boolean; video_approved: boolean; seams_approved?: boolean; variants?: Variant[] }>;
   jobs: { id: string; status: string; detail: string; operation: string; clip_id?: string; variant_key?: string | null; url?: string; asset_url?: string; asset_id?: string; short_title?: string; created_at?: string; reserved_usd?: number; actual_usd?: number | null; soundtrack_resume?: {additional_usd:string;preserved_tracks:number;remaining_calls_max:number}; attempt_stage?: 'initial' | 'correction'; reconciliation_state?: 'provider_polling' | 'callback_pending' | 'manual_reconciliation'; cancel_state?: 'requested' | 'confirmed' | 'remote_finished' | 'before_submission'; editorial_memory?: { version:string; intent:string; count:number; kinds:string[]; source_ids:string[]; sha256:string }; report?: { sha256: string; seconds?: number; width?: number; height?: number; director?: ContinuityReport; proof_windows?: {proof_start:number; program_start:number; seconds:number}[] }; director_proof?: boolean; reedit_parent_id?: string; director?: { channel_memory: { identity_profile?: string; reference_sha256s: string[] } }; continuity_diagnostics?: ContinuityReport; current?: boolean; preview_range?: [number,number]; approved: boolean }[];
   parent_videos?: { video_id: string; title: string; description: string; pilot_id: string }[];
@@ -389,6 +389,13 @@ export function Workshop({ id }: { id?: string }) {
   const focusJob = (jobId: string) => { setJobFilter('all'); requestAnimationFrame(() => document.getElementById('job-'+jobId)?.scrollIntoView({behavior:'smooth',block:'start'})); };
   const needsFirstIdentity = !!d && !d.identity?.configured && !!d.states[draft.base.id]?.image_approved && !!draft.base.image_id;
   const fixFirstIdentity = () => run(() => post(`${prefix}/projects/${id}/identity-reference/select`, {source_type:'project_media',source_id:draft.base.image_id,confirm_identity:true}), 'Identidade própria do canal registrada. As próximas cenas usarão essa referência.');
+  const identityCandidatePicker = d?.identity?.candidates?.length ? <div class="grid cols-2">{d.identity.candidates.map(candidate => <div class="card stack" key={`${candidate.source_type}-${candidate.source_id}`}>
+    <img src={candidate.url} alt={`${candidate.source_type === 'project_reference' ? 'Referência enviada' : 'Asset aprovado'}: ${candidate.title}`} style={{ width: '100%', maxHeight: '180px', objectFit: 'contain', borderRadius: '8px' }} />
+    <small>{candidate.title}</small><button class="btn" disabled={busy || dirty} onClick={() => {
+      if (confirm(`Usar “${candidate.title}” como referência canônica de identidade deste canal?`))
+        run(() => post(`${prefix}/projects/${id}/identity-reference/select`, { source_type: candidate.source_type, source_id: candidate.source_id, confirm_identity: true }), candidate.source_type === 'project_reference' ? 'Quadro enviado definido como referência canônica deste canal.' : 'Identidade deste canal definida a partir do asset aprovado.');
+    }}>{candidate.source_type === 'project_reference' ? 'Usar como identidade do canal' : 'Usar neste canal'}</button>
+  </div>)}</div> : <p class="faint">Este canal ainda não tem stills enviados ou aprovados que possam ser usados como identidade.</p>;
   const completeVideo = d?.jobs.find(j=>j.operation==='render' && j.status==='COMPLETED' && j.current !== false);
   const missingVariant = nextClip && d?.states[nextClip.id]?.variants?.some(v=>!v.video_ready);
   const generatingNext = !!(nextClip && pending(nextClip.id, 'video')) || !!pending(draft.base.id, 'image');
@@ -524,20 +531,14 @@ export function Workshop({ id }: { id?: string }) {
         : 'Desativado: cada trecho e emenda exige sua aprovação antes da montagem. Projetos antigos continuam neste modo até você ativá-lo.'}</p>
       {visualLocked && <div class="notice">Visual aprovado e protegido. Duração, movimentos, música e horários continuam editáveis. <button class="btn" onClick={() => { if(confirm('Editar o visual cria uma nova versão. Os arquivos anteriores ficam preservados. Continuar?')) setEditVisual(true); }}>Editar visual — criar nova versão</button></div>}
       {d?.identity?.required && <div class="card stack" aria-label="Referência canônica de identidade">
-        {d.identity.configured ? <div class="row wrap">
+        {d.identity.configured ? <><div class="row wrap">
           {d.identity.reference_url && <img src={d.identity.reference_url} alt="Referência visual canônica deste canal" style={{ width: 'min(240px, 100%)', maxHeight: '150px', objectFit: 'contain', borderRadius: '8px' }} />}
           <div class="grow"><b>Identidade visual deste canal</b><p class="faint">{d.identity.bound
             ? `A identidade usa ${d.identity.reference_count || 1} referência${(d.identity.reference_count || 1) === 1 ? '' : 's'} visual${(d.identity.reference_count || 1) === 1 ? '' : 'is'} aprovada${(d.identity.reference_count || 1) === 1 ? '' : 's'} deste canal, incluindo quadros de vídeos já publicados, nas novas imagens. A personagem e o estilo permanecem; cenário, clima e história podem mudar. A animação é bloqueada se a imagem inicial não tiver essa procedência.`
             : 'A identidade do canal mudou. Salve a nova versão visual antes de gerar; materiais antigos continuam preservados.'}</p><small class="faint">{d.identity.title}</small></div>
-        </div> : <><b>Defina a identidade visual deste canal</b><p class="faint">Escolha um still aprovado deste canal ou de um vídeo já publicado. O harness reúne até dez referências deste mesmo canal; assets de outros canais nunca serão usados.</p>
-          {d.identity.candidates.length ? <div class="grid cols-2">{d.identity.candidates.map(candidate => <div class="card stack" key={`${candidate.source_type}-${candidate.source_id}`}>
-            <img src={candidate.url} alt={`Asset aprovado: ${candidate.title}`} style={{ width: '100%', maxHeight: '180px', objectFit: 'contain', borderRadius: '8px' }} />
-            <small>{candidate.title}</small><button class="btn" disabled={busy || dirty} onClick={() => {
-              if (confirm(`Usar “${candidate.title}” como referência canônica de identidade deste canal?`))
-                run(() => post(`${prefix}/projects/${id}/identity-reference/select`, { source_type: candidate.source_type, source_id: candidate.source_id, confirm_identity: true }), 'Identidade deste canal definida a partir do asset aprovado.');
-            }}>Usar neste canal</button>
-          </div>)}</div> : <p class="faint">Este canal ainda não tem stills aprovados. Gere e aprove a imagem-base; depois poderá defini-la como referência permanente do canal.</p>}
-        </>}
+        </div>{d.identity.source_available === false && <p role="alert" class="notice warn">A referência canônica não está disponível. Nenhuma geração será enviada até você escolher outra referência.</p>}
+          <details open={d.identity.source_available === false}><summary>Trocar referência visual do canal</summary><p class="faint">A escolha passa a orientar as próximas gerações. Escolha apenas uma imagem que represente a identidade permanente do canal.</p>{identityCandidatePicker}</details>
+        </> : <><b>Defina a identidade visual deste canal</b><p class="faint">Escolha um still aprovado deste canal ou de um vídeo já publicado. O harness reúne até dez referências deste mesmo canal; assets de outros canais nunca serão usados.</p>{identityCandidatePicker}</>}
       </div>}
       <div class="grid cols-2"><Field label="Nome do projeto"><input class="input" value={draft.name} onInput={e => field('name', e.currentTarget.value)} /></Field>
         <Field label="Duração total (minutos)"><input class="input" type="number" min={1} max={1440} step={0.1} value={draft.minutes} onInput={e => field('minutes', Number(e.currentTarget.value))} /></Field></div>
