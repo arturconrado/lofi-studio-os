@@ -143,6 +143,95 @@ def test_existing_base_identity_review_saves_only_confirmed_current_version(monk
     assert not c.updates
 
 
+def test_owner_can_replace_missing_channel_anchor_with_confirmed_project_reference(monkeypatch):
+    import json
+    from studio import workshop_api as api
+    pid=uuid.uuid4();channel_id=uuid.UUID('00000000-0000-0000-0000-000000000001');asset_id=uuid.uuid4()
+    draft,_=fixture();draft.identity_profile='lofi-vibe-coding-canonical-v1'
+    row={'id':pid,'channel_id':channel_id,'data':draft.model_dump(mode='json'),'revision':1}
+    asset={'kind':'reference','key':f'visual-workshop/{pid}/{asset_id}','sha256':'f'*64,'mime':'image/png'}
+    candidate={'source_type':'project_reference','source_id':str(asset_id),'title':'Christmas project · uploaded visual reference',
+               'url':'/candidate.png','key':asset['key'],'sha256':asset['sha256'],'mime':asset['mime']}
+    class Result:
+        def fetchone(self):return {'data':asset,'project_data':{'name':'Christmas project'}}
+    class Connection:
+        def __init__(self):self.statements=[];self.committed=False
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def execute(self,query,params):self.statements.append((query,params));return Result()
+        def commit(self):self.committed=True
+    connection=Connection()
+    monkeypatch.setattr(api,'ready',lambda:None);monkeypatch.setattr(api,'db',lambda:connection)
+    monkeypatch.setattr(api,'project',lambda *_:row)
+    monkeypatch.setattr(api,'identity_candidates',lambda *_:[candidate])
+    monkeypatch.setattr(api,'verify_identity_source',lambda _:None)
+    monkeypatch.setattr(api,'storage',lambda:'store');monkeypatch.setenv('S3_BUCKET','local-media')
+    verified=[]
+    monkeypatch.setattr(api,'verify_object',lambda store,bucket,key,sha256,limit:verified.append((store,bucket,key,sha256,limit)))
+    monkeypatch.setattr(api,'bind_identity_reference',lambda *_:None)
+    monkeypatch.setattr(api,'save',lambda *_:None);monkeypatch.setattr(api,'audit',lambda *_:None)
+    body=api.IdentitySelection(source_type='project_reference',source_id=asset_id,confirm_identity=True)
+
+    assert api.select_project_identity_reference(pid,body)=={'saved':True,'identity_profile':'lofi-vibe-coding-canonical-v1'}
+    assert connection.committed
+    select_query,select_params=connection.statements[0]
+    assert 'm.project_id=%s' in select_query and 'p.channel_id=%s' in select_query
+    assert select_params==(asset_id,pid,channel_id)
+    insert_params=connection.statements[-1][1]
+    assert insert_params[1]=='lofi-vibe-coding-canonical-v1'
+    refs=json.loads(insert_params[-1])
+    assert refs==[{'key':asset['key'],'sha256':asset['sha256'],'mime':'image/png','title':candidate['title'],'pilot_id':None}]
+    assert verified==[('store','local-media',asset['key'],asset['sha256'],20*1024**2)]
+
+
+def test_identity_candidates_include_only_this_projects_uploaded_references(monkeypatch):
+    from studio import workshop_api as api
+    pid=uuid.uuid4();channel_id=uuid.uuid4();asset_id=uuid.uuid4()
+    asset={'kind':'reference','key':'visual-workshop/upload/frame.png','sha256':'d'*64,'mime':'image/png'}
+    class Result:
+        def __init__(self,rows):self.rows=rows
+        def fetchall(self):return self.rows
+    class Connection:
+        def execute(self,query,params):
+            if "m.project_id=%s AND p.channel_id=%s" in query:
+                assert params==(pid,channel_id)
+                return Result([{'id':asset_id,'data':asset,'name':'Christmas project'}])
+            return Result([])
+    monkeypatch.setattr(api,'published_channel_identity_references',lambda *_a,**_k:[])
+    candidates=api.identity_candidates(Connection(),channel_id,pid)
+    assert candidates==[{'source_type':'project_reference','source_id':str(asset_id),
+        'title':'Christmas project · uploaded visual reference',
+        'url':f'/api/creator/workshop/projects/{pid}/identity-candidates/project_reference/{asset_id}',
+        'sha256':asset['sha256'],'key':asset['key'],'mime':'image/png'}]
+
+
+def test_project_reference_cannot_be_selected_without_owner_confirmation(monkeypatch):
+    from studio import workshop_api as api
+    pid=uuid.uuid4();asset_id=uuid.uuid4();row={'id':pid,'channel_id':uuid.uuid4(),'data':fixture()[0].model_dump(mode='json')}
+    class Connection:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def execute(self,*_):raise AssertionError('no lookup or write before owner confirmation')
+    monkeypatch.setattr(api,'ready',lambda:None);monkeypatch.setattr(api,'db',Connection)
+    monkeypatch.setattr(api,'project',lambda *_:row)
+    monkeypatch.setattr(api,'identity_candidates',lambda *_:[{'source_type':'project_reference','source_id':str(asset_id)}])
+    with pytest.raises(api.HTTPException) as error:
+        api.select_project_identity_reference(pid,api.IdentitySelection(source_type='project_reference',source_id=asset_id))
+    assert error.value.status_code==422
+
+
+def test_identity_status_checks_object_presence_without_rehashing_on_project_refresh(monkeypatch):
+    from studio import workshop_api as api
+    class Store:
+        def __init__(self):self.checked=[]
+        def head_object(self,**kwargs):self.checked.append(kwargs)
+    store=Store();monkeypatch.setattr(api,'storage',lambda:store);monkeypatch.setenv('S3_BUCKET','local-media')
+    identity={'references':[{'key':'visual/channel/frame.png','sha256':'a'*64}]}
+    monkeypatch.setattr(api,'verify_object',lambda *_a,**_k:(_ for _ in ()).throw(AssertionError('project refresh must not download the reference')))
+    assert api.identity_source_available(identity)
+    assert store.checked==[{'Bucket':'local-media','Key':'visual/channel/frame.png'}]
+
+
 def test_base_fills_every_gap_and_returns_after_each_insertion():
     d, a = fixture(); segments = assemble(d, a)
     assert [(s['start'], s['end'], s['loop']) for s in segments] == [(0,6,True),(6,8,False),(8,18,True),(18,20,False),(20,60,True)]
@@ -189,10 +278,14 @@ def test_channel_identity_candidates_only_use_human_approved_assets_owned_by_tha
         def fetchall(self):return self.rows
     class Store:
         def execute(self,query,params):
-            assert params[0]==channel
             if 'visual_library' in query:
+                assert params==(channel,)
                 return Result([{'id':'library-1','name':'Approved channel still','data':{'image':image}},
                                {'id':'library-2','name':'Rejected still','data':{'image':rejected}}])
+            if 'm.project_id=%s AND p.channel_id=%s' in query:
+                assert params==('project-1',channel)
+                return Result([])
+            assert params==(channel,)
             return Result([])
     candidates=identity_candidates(Store(),channel,'project-1')
     assert len(candidates)==1

@@ -178,6 +178,23 @@ it('lets a new channel select its own approved reference still without borrowing
   await waitFor(()=>expect(view.getByText(/referência visual aprovada deste canal, incluindo quadros de vídeos já publicados, nas novas imagens/)).not.toBeNull());
 });
 
+it('offers an uploaded project reference when the channel anchor is missing', async () => {
+  const draft=initialDraft();
+  const candidate={source_type:'project_reference',source_id:'uploaded-frame',title:'Christmas project · uploaded visual reference',url:'/candidate.png',sha256:'b'.repeat(64)};
+  const broken={id:'p',revision:1,data:draft,media:{},identity:{required:true,configured:true,profile_id:'lofi-vibe-coding-canonical-v1',bound:true,title:'Missing anchor',reference_url:'/missing.png',reference_sha256:'a'.repeat(64),source_available:false,candidates:[candidate]},states:{},jobs:[],library:[],music:[]};
+  const repaired={...broken,revision:2,identity:{...broken.identity,source_available:true,title:candidate.title,reference_sha256:candidate.sha256,candidates:[]}};
+  let current=broken;
+  const fetcher=vi.fn(async(url:string,init?:RequestInit)=>{if(init?.method==='POST')current=repaired;return new Response(JSON.stringify(url.endsWith('/capabilities')?{durations:[8]}:init?.method==='POST'?{saved:true}:current),{status:200});});
+  vi.stubGlobal('fetch',fetcher);vi.stubGlobal('confirm',vi.fn(()=>true));
+  const view=render(<Workshop id="p" />);
+  await waitFor(()=>expect(view.queryByText(/A referência canônica não está disponível/)).not.toBeNull());
+  fireEvent.click(view.getByText('Usar como identidade do canal'));
+  await waitFor(()=>expect(fetcher.mock.calls.some(c=>String(c[0]).endsWith('/identity-reference/select'))).toBe(true));
+  const request=fetcher.mock.calls.find(c=>String(c[0]).endsWith('/identity-reference/select'));
+  expect(JSON.parse(String(request![1]!.body))).toEqual({source_type:'project_reference',source_id:'uploaded-frame',confirm_identity:true});
+  await waitFor(()=>expect(view.queryByText(/A referência canônica não está disponível/)).toBeNull());
+});
+
 
 it('keeps the tranquil preset in the single base and formats fractional minutes', async () => {
   vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({projects:[],durations:[8]}),{status:200})));
